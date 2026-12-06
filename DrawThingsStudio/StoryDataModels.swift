@@ -31,6 +31,11 @@ class StoryProject {
     var baseRefinerModel: String?
     var baseRefinerStart: Float?
 
+    // Comic settings (additive, defaulted)
+    var comicReadingRTL: Bool = false
+    var comicPageSize: String = "usComic"   // "usComic" | "a4"
+    var comicDPI: Int = 300
+
     // Metadata
     var coverImageData: Data?
     var createdAt: Date
@@ -268,6 +273,9 @@ class StoryChapter {
     @Relationship(deleteRule: .cascade, inverse: \StoryScene.chapter)
     var scenes: [StoryScene] = []
 
+    @Relationship(deleteRule: .cascade, inverse: \ComicPage.chapter)
+    var pages: [ComicPage] = []
+
     init(
         title: String,
         description: String? = nil,
@@ -283,6 +291,11 @@ class StoryChapter {
     var sortedScenes: [StoryScene] {
         scenes.sorted { $0.sortOrder < $1.sortOrder }
     }
+
+    /// Sorted comic pages by sortOrder
+    var sortedPages: [ComicPage] {
+        pages.sorted { $0.sortOrder < $1.sortOrder }
+    }
 }
 
 // MARK: - Story Scene
@@ -295,6 +308,8 @@ class StoryScene {
     var sceneDescription: String
     var actionDescription: String?
     var dialogueText: String?
+    /// JSON-encoded [DialogueLine]; nil = none
+    var dialogueLinesJSON: String? = nil
     var narratorText: String?
     var cameraAngle: String?
     var composition: String?
@@ -331,6 +346,27 @@ class StoryScene {
 
     @Relationship(deleteRule: .cascade, inverse: \SceneVariant.scene)
     var variants: [SceneVariant] = []
+
+    /// Structured dialogue. Setter also rewrites `dialogueText` as "Name: text" lines.
+    var dialogueLines: [DialogueLine] {
+        get {
+            guard let json = dialogueLinesJSON, let data = json.data(using: .utf8),
+                  let lines = try? JSONDecoder().decode([DialogueLine].self, from: data)
+            else { return [] }
+            return lines
+        }
+        set {
+            if newValue.isEmpty {
+                dialogueLinesJSON = nil
+                dialogueText = nil
+                return
+            }
+            if let data = try? JSONEncoder().encode(newValue) {
+                dialogueLinesJSON = String(data: data, encoding: .utf8)
+            }
+            dialogueText = newValue.map { "\($0.speakerName): \($0.text)" }.joined(separator: "\n")
+        }
+    }
 
     init(
         title: String,
