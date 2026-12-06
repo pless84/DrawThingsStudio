@@ -20,11 +20,11 @@ struct AssembledPrompt {
 
     /// Convert to a DrawThingsGenerationConfig with project defaults
     func toGenerationConfig(project: StoryProject, scene: StoryScene) -> DrawThingsGenerationConfig {
-        // Panel-size-aware dimensions when the scene has no explicit override;
-        // if either override is set, keep the explicit values (other side = project output).
+        // Panel-size-aware dimensions only when the scene has an explicit size hint and no
+        // override; otherwise explicit overrides, with project output for the unset side.
         let width: Int
         let height: Int
-        if scene.widthOverride == nil && scene.heightOverride == nil {
+        if scene.widthOverride == nil && scene.heightOverride == nil && scene.panelSizeHint != nil {
             let d = PanelSizing.dimensions(forHint: scene.panelSizeHint, project: project)
             width = d.width
             height = d.height

@@ -59,4 +59,14 @@ final class PanelSizingTests: XCTestCase {
         XCTAssertEqual(cfg.width, 512)
         XCTAssertEqual(cfg.height, 1024) // project output for the unset side
     }
+
+    func testNilHintSceneKeepsProjectOutputSize() throws {
+        let container = try ModelContainer(for: AppSchema.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let ctx = ModelContext(container)
+        let p = makeProject(); ctx.insert(p)
+        let scene = StoryScene(title: "S"); ctx.insert(scene)
+        let assembled = PromptAssembler.assemble(scene: scene, project: p, characters: [], settings: [])
+        let cfg = assembled.toGenerationConfig(project: p, scene: scene)
+        XCTAssertEqual(cfg.width, 1024); XCTAssertEqual(cfg.height, 1024)
+    }
 }

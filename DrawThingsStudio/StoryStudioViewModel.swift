@@ -453,8 +453,8 @@ final class StoryStudioViewModel: ObservableObject {
         runBatch(scenes: project.sortedChapters.flatMap { $0.sortedScenes }, project: project)
     }
 
-    /// Sequential batch. Skips scenes that already have variants. Cancel stops after the
-    /// current panel. If one panel fails, errorMessage is recorded (last failure wins) and
+    /// Sequential batch. Skips scenes that already have variants. Cancel cancels the task,
+    /// aborting the in-flight panel (no partial variant is saved) and skipping the rest. If one panel fails, errorMessage is recorded (last failure wins) and
     /// the batch continues with the next panel; Draw Things being unreachable will thus
     /// fail each panel quickly rather than abort.
     private func runBatch(scenes: [StoryScene], project: StoryProject) {
