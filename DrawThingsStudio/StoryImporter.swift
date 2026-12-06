@@ -135,9 +135,25 @@ extension DraftPanel {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
         action = c.lenientString(.action) ?? ""
-        dialogue = (try? c.decodeIfPresent([DraftDialogue].self, forKey: .dialogue)) ?? []
+        // Element-wise so one bad entry doesn't drop the rest. Dialogue entries may be objects or
+        // "Speaker: text" strings; characters may be an array of strings or a single (comma-separated) string.
+        if let items = try? c.decodeIfPresent([LossyDialogue].self, forKey: .dialogue) {
+            dialogue = items.compactMap(\.value)
+        } else if let single = try? c.decodeIfPresent(String.self, forKey: .dialogue) {
+            dialogue = [DraftDialogue(parsing: single)].compactMap { $0 }
+        } else {
+            dialogue = []
+        }
         narration = c.lenientString(.narration)
-        characters = (try? c.decodeIfPresent([String].self, forKey: .characters)) ?? []
+        if let items = try? c.decodeIfPresent([LossyString].self, forKey: .characters) {
+            characters = items.compactMap(\.value)
+        } else if let single = try? c.decodeIfPresent(String.self, forKey: .characters) {
+            characters = single.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } else {
+            characters = []
+        }
         setting = c.lenientString(.setting)
         cameraAngle = c.lenientString(.cameraAngle)
         mood = c.lenientString(.mood)
@@ -151,6 +167,49 @@ extension DraftDialogue {
         speaker = c.lenientString(.speaker) ?? ""
         text = c.lenientString(.text) ?? ""
         kind = DraftDialogue.normalizedKind(c.lenientString(.kind))
+    }
+
+    /// Parses a plain-string dialogue entry: "Mia: hi" → speaker "Mia", text "hi";
+    /// no colon → speaker "", text = whole string. Returns nil when there is no text.
+    init?(parsing raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let colon = s.firstIndex(of: ":") {
+            speaker = s[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
+            text = s[s.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            speaker = ""
+            text = s
+        }
+        kind = "speech"
+        if text.isEmpty { return nil }
+    }
+}
+
+/// One element of a `dialogue` array: an object or a "Speaker: text" string. Invalid elements
+/// (wrong type, or no text) decode to `value == nil` instead of failing the whole array.
+private struct LossyDialogue: Decodable {
+    let value: DraftDialogue?
+
+    init(from decoder: Decoder) throws {
+        if let s = try? decoder.singleValueContainer().decode(String.self) {
+            value = DraftDialogue(parsing: s)
+        } else if let d = try? DraftDialogue(from: decoder),
+                  !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            value = d
+        } else {
+            value = nil
+        }
+    }
+}
+
+/// One element of a string array; non-string or blank elements decode to `value == nil`.
+private struct LossyString: Decodable {
+    let value: String?
+
+    init(from decoder: Decoder) throws {
+        let s = (try? decoder.singleValueContainer().decode(String.self))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        value = (s?.isEmpty ?? true) ? nil : s
     }
 }
 
@@ -432,15 +491,22 @@ struct StoryImporter {
         enum CodingKeys: String, CodingKey { case characters, settings }
     }
 
-    /// Sends `prompt`; on a decode failure retries exactly once with an error note appended.
-    private func requestJSON<T: Decodable>(_ type: T.Type, prompt: String) async throws -> T {
+    /// Sends `prompt`; on a decode (or `validate`) failure retries exactly once with an error note appended.
+    /// `validate` throws `StoryImportError.invalidJSON` for replies that parse but are unusable.
+    private func requestJSON<T: Decodable>(_ type: T.Type, prompt: String,
+                                           validate: (T) throws -> Void = { _ in }) async throws -> T {
+        func parse(_ raw: String) throws -> T {
+            let value = try LLMJSON.decode(T.self, from: raw)
+            try validate(value)
+            return value
+        }
         let first = try await llm.generateText(prompt: prompt)
         do {
-            return try LLMJSON.decode(T.self, from: first)
+            return try parse(first)
         } catch let error as StoryImportError {
             guard case .invalidJSON(let detail) = error else { throw error }
             let second = try await llm.generateText(prompt: StoryImportPrompts.retry(prompt, error: detail))
-            return try LLMJSON.decode(T.self, from: second)
+            return try parse(second)
         }
     }
 
@@ -456,7 +522,11 @@ struct StoryImporter {
                    settings: [DraftSetting], artStyle: String) async throws -> DraftChapter {
         let prompt = StoryImportPrompts.breakdown(chapterTitle: chapterTitle, text: text, characters: characters,
                                                   settings: settings, artStyle: artStyle)
-        var chapter = try await requestJSON(DraftChapter.self, prompt: prompt)
+        var chapter = try await requestJSON(DraftChapter.self, prompt: prompt) { decoded in
+            if decoded.panels.isEmpty {
+                throw StoryImportError.invalidJSON("\"panels\" is missing or empty; include at least one panel")
+            }
+        }
         if let given = chapterTitle, !given.isEmpty { chapter.title = given }
         chapter.sourceText = text
         return chapter
@@ -551,8 +621,10 @@ extension ImportDraft {
             let k = Self.key(name)
             guard !k.isEmpty else { return nil }
             if let exact = storyCharacters.first(where: { Self.key($0.name) == k }) { return exact }
-            let first = Self.firstWord(k)
-            return storyCharacters.first(where: { Self.firstWord(Self.key($0.name)) == first })
+            // First-word fallback only for single-word speakers ("mia" → "Mia Chen"),
+            // never for full names ("Mia Rodriguez" must not become "Mia Chen").
+            guard !k.contains(where: { $0.isWhitespace }) else { return nil }
+            return storyCharacters.first(where: { Self.firstWord(Self.key($0.name)) == k })
         }
 
         // Chapters & scenes

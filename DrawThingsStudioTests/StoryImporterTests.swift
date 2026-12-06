@@ -112,6 +112,43 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertEqual(ch.sourceText, "")
     }
 
+    func testDialogueAsStringsIsParsed() throws {
+        let raw = """
+        {"panels":[{"action":"a","dialogue":["Mia: hi there","Just narration",{"speaker":"Tom","text":"yo","kind":"shout"},42,{"speaker":"X"}]}]}
+        """
+        let ch = try LLMJSON.decode(DraftChapter.self, from: raw)
+        let d = ch.panels[0].dialogue
+        XCTAssertEqual(d, [
+            DraftDialogue(speaker: "Mia", text: "hi there", kind: "speech"),
+            DraftDialogue(speaker: "", text: "Just narration", kind: "speech"),
+            DraftDialogue(speaker: "Tom", text: "yo", kind: "shout")
+        ])
+    }
+
+    func testCharactersAsSingleStringIsParsed() throws {
+        let raw = """
+        {"panels":[{"action":"a","characters":"Mia"},{"action":"b","characters":["Mia",7,"Tom"]}]}
+        """
+        let ch = try LLMJSON.decode(DraftChapter.self, from: raw)
+        XCTAssertEqual(ch.panels[0].characters, ["Mia"])
+        XCTAssertEqual(ch.panels[1].characters, ["Mia", "Tom"])
+    }
+
+    func testEmptyPanelsTriggersRetry() async {
+        let fake = FakeLLMProvider(responses: ["{\"title\":\"T\",\"panels\":[]}", "{\"title\":\"T\"}"])
+        let importer = StoryImporter(llm: fake)
+        do {
+            _ = try await importer.breakdown(chapterTitle: nil, text: "x", characters: [], settings: [], artStyle: "")
+            XCTFail("expected throw")
+        } catch let error as StoryImportError {
+            guard case .invalidJSON = error else { return XCTFail("wrong error \(error)") }
+        } catch {
+            XCTFail("wrong error type \(error)")
+        }
+        XCTAssertEqual(fake.prompts.count, 2)
+        XCTAssertTrue(fake.prompts[1].contains("not valid JSON"))
+    }
+
     func testRetriesOnceThenThrows() async {
         let fake = FakeLLMProvider(responses: ["garbage", "still garbage"])
         let importer = StoryImporter(llm: fake)
@@ -218,6 +255,20 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertNil(lines[2].speakerCharacterId)
         XCTAssertEqual(lines[2].speakerName, "Stranger")
         XCTAssertEqual(lines[2].kind, .shout)
+    }
+
+    func testFullNameMismatchDoesNotUseFirstWordFallback() throws {
+        let ctx = try makeContext()
+        let d = draft(dialogue: [
+            DraftDialogue(speaker: "Mia Rodriguez", text: "one", kind: "speech"),
+            DraftDialogue(speaker: "mia", text: "two", kind: "speech")
+        ])
+        let project = d.makeProject(name: "P", artStyle: "", defaults: nil, in: ctx)
+        let mia = try XCTUnwrap(project.characters.first)
+        let lines = try XCTUnwrap(project.sortedChapters.first?.sortedScenes.first).dialogueLines
+        XCTAssertNil(lines[0].speakerCharacterId)
+        XCTAssertEqual(lines[0].speakerName, "Mia Rodriguez")
+        XCTAssertEqual(lines[1].speakerCharacterId, mia.id)
     }
 
     func testMakeProjectBuildsScenes() throws {
