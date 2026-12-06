@@ -6,9 +6,11 @@
 //  characters/settings/chapters/panels, review/edit the draft, then create a Story Studio project.
 //
 
+import AppKit
 import SwiftUI
 import SwiftData
 import Combine
+import UniformTypeIdentifiers
 
 // MARK: - View Model
 
@@ -39,6 +41,12 @@ final class StoryImportViewModel: ObservableObject {
     @Published var rerunError: String?
 
     private var task: Task<Void, Never>?
+    /// Token of the current run / re-run. The LLM clients ignore cancellation, so a cancelled task
+    /// can finish later; only the task holding the current token may write state.
+    private var runToken = UUID()
+    /// Name-field text typed but not committed yet (field still focused), applied by `create`.
+    private var pendingCharacterRenames: [UUID: String] = [:]
+    private var pendingSettingRenames: [UUID: String] = [:]
     private let llmFactory: @MainActor () -> any LLMProvider
 
     init(llmFactory: @escaping @MainActor () -> any LLMProvider = { AppSettings.shared.createLLMClient() }) {
@@ -69,20 +77,27 @@ final class StoryImportViewModel: ObservableObject {
         let lore = lorebookText.trimmingCharacters(in: .whitespacesAndNewlines)
         let style = artStyle
         phase = .running(done: 0, total: 1)
+        let token = UUID()
+        runToken = token
         task = Task { [weak self] in
             do {
                 let result = try await importer.importStory(story, lorebook: lore.isEmpty ? nil : lore, artStyle: style) { done, total in
-                    guard !Task.isCancelled else { return }
+                    guard self?.isCurrent(token) == true else { return }
                     self?.phase = .running(done: done, total: total)
                 }
-                guard !Task.isCancelled else { return }
-                self?.phase = .review(result)
+                guard let self, self.isCurrent(token) else { return }
+                self.phase = .review(result)
             } catch {
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
-                self?.phase = .failed(error.localizedDescription)
+                guard let self, self.isCurrent(token), !(error is CancellationError) else { return }
+                self.phase = .failed(error.localizedDescription)
             }
-            self?.task = nil
+            guard let self, self.isCurrent(token) else { return }
+            self.task = nil
         }
+    }
+
+    private func isCurrent(_ token: UUID) -> Bool {
+        runToken == token && !Task.isCancelled
     }
 
     func rerunChapter(id: UUID) {
@@ -91,23 +106,28 @@ final class StoryImportViewModel: ObservableObject {
         let style = artStyle
         rerunningChapterID = id
         rerunError = nil
+        let token = UUID()
+        runToken = token
         task = Task { [weak self] in
             do {
                 let fresh = try await importer.breakdown(chapterTitle: chapter.title, text: chapter.sourceText,
                                                          characters: current.characters, settings: current.settings,
                                                          artStyle: style)
-                guard !Task.isCancelled, let self else { return }
+                guard let self, self.isCurrent(token) else { return }
                 if var d = self.draft, let idx = d.chapters.firstIndex(where: { $0.id == id }) {
                     d.chapters[idx].panels = fresh.panels
                     self.draft = d
                 }
             } catch {
-                if !Task.isCancelled && !(error is CancellationError) {
-                    self?.rerunError = error.localizedDescription
+                guard let self, self.isCurrent(token) else { return }
+                if !(error is CancellationError) {
+                    self.rerunError = error.localizedDescription
                 }
             }
-            self?.rerunningChapterID = nil
-            self?.task = nil
+            // A stale (cancelled) re-run must not clear a newer run's state.
+            guard let self, self.isCurrent(token) else { return }
+            self.rerunningChapterID = nil
+            self.task = nil
         }
     }
 
@@ -115,6 +135,7 @@ final class StoryImportViewModel: ObservableObject {
     func cancel() {
         task?.cancel()
         task = nil
+        runToken = UUID()
         if rerunningChapterID != nil {
             rerunningChapterID = nil
         } else if case .running = phase {
@@ -124,7 +145,45 @@ final class StoryImportViewModel: ObservableObject {
 
     func startOver() {
         cancel()
+        pendingCharacterRenames.removeAll()
+        pendingSettingRenames.removeAll()
         phase = .input
+    }
+
+    // MARK: File input
+
+    /// Reads a .txt/.md file: UTF-8 first (a leading BOM is dropped), else the encoding Foundation
+    /// detects (BOM / extended attributes).
+    nonisolated static func loadText(from url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        if var text = String(data: data, encoding: .utf8) {
+            if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+            return text
+        }
+        var encoding = String.Encoding.utf8
+        return try String(contentsOf: url, usedEncoding: &encoding)
+    }
+
+    // MARK: Pending renames
+
+    /// Records name-field text that is not committed yet; `create` applies it.
+    func stageCharacterRename(id: UUID, to name: String) {
+        guard !isBusy else { return }
+        pendingCharacterRenames[id] = name
+    }
+
+    func stageSettingRename(id: UUID, to name: String) {
+        guard !isBusy else { return }
+        pendingSettingRenames[id] = name
+    }
+
+    /// Applies staged renames (a name field may still have focus when Create is clicked).
+    func commitPendingRenames() {
+        let characters = pendingCharacterRenames, settings = pendingSettingRenames
+        for (id, name) in characters { renameCharacter(id: id, to: name) }
+        for (id, name) in settings { renameSetting(id: id, to: name) }
+        pendingCharacterRenames.removeAll()
+        pendingSettingRenames.removeAll()
     }
 
     // MARK: Draft editing
@@ -163,6 +222,8 @@ final class StoryImportViewModel: ObservableObject {
 
     /// Renames a character and rewrites panel `characters` and dialogue `speaker` that referenced the old name.
     func renameCharacter(id: UUID, to newName: String) {
+        guard !isBusy else { return }
+        pendingCharacterRenames[id] = nil
         guard var d = draft, let idx = d.characters.firstIndex(where: { $0.id == id }) else { return }
         let old = d.characters[idx].name
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -183,6 +244,8 @@ final class StoryImportViewModel: ObservableObject {
 
     /// Renames a setting and rewrites panel `setting` references to the old name.
     func renameSetting(id: UUID, to newName: String) {
+        guard !isBusy else { return }
+        pendingSettingRenames[id] = nil
         guard var d = draft, let idx = d.settings.firstIndex(where: { $0.id == id }) else { return }
         let old = d.settings[idx].name
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,6 +287,7 @@ final class StoryImportViewModel: ObservableObject {
     /// are then applied to it, exactly like ProjectSettingsSheet.loadPreset.
     @discardableResult
     func create(in context: ModelContext, preset: ModelConfig? = nil, defaultsProject: StoryProject? = nil) -> StoryProject? {
+        commitPendingRenames()
         guard let d = draft else { return nil }
         let name = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
         let project = d.makeProject(name: name.isEmpty ? "Untitled Comic" : name,
@@ -284,7 +348,14 @@ struct StoryImportSheet: View {
     private var inputForm: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Story").font(.headline)
+                HStack {
+                    Text("Story").font(.headline)
+                    Spacer()
+                    Button("Open file…") { openTextFile(into: \.storyText) }
+                        .buttonStyle(NeumorphicButtonStyle())
+                        .help("Load the story from a .txt or .md file")
+                        .accessibilityIdentifier("storyImport.openStoryFile")
+                }
                 TextEditor(text: $vm.storyText)
                     .font(.body)
                     .frame(minHeight: 200)
@@ -294,7 +365,14 @@ struct StoryImportSheet: View {
                     .accessibilityIdentifier("storyImport.storyText")
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("Lorebook (optional)").font(.headline)
+                HStack {
+                    Text("Lorebook (optional)").font(.headline)
+                    Spacer()
+                    Button("Open file…") { openTextFile(into: \.lorebookText) }
+                        .buttonStyle(NeumorphicButtonStyle())
+                        .help("Load the lorebook from a .txt or .md file")
+                        .accessibilityIdentifier("storyImport.openLorebookFile")
+                }
                 TextEditor(text: $vm.lorebookText)
                     .font(.body)
                     .frame(height: 90)
@@ -341,6 +419,20 @@ struct StoryImportSheet: View {
                     .disabled(!vm.canRun)
                     .accessibilityIdentifier("storyImport.run")
             }
+        }
+    }
+
+    /// NSOpenPanel limited to plain text and markdown; the file's text replaces the field.
+    private func openTextFile(into field: ReferenceWritableKeyPath<StoryImportViewModel, String>) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType.plainText] + [UTType(filenameExtension: "md")].compactMap { $0 }
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            vm[keyPath: field] = try StoryImportViewModel.loadText(from: url)
+        } catch {
+            vm.phase = .failed("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
         }
     }
 
@@ -401,8 +493,12 @@ struct StoryImportSheet: View {
             NeuSectionHeader("Characters (\(draftBinding.wrappedValue.characters.count))", icon: "person.2")
             ForEach(draftBinding.characters) { $character in
                 HStack(alignment: .top, spacing: 8) {
-                    CommitTextField(title: "Name", value: character.name) { vm.renameCharacter(id: character.id, to: $0) }
-                        .frame(width: 150)
+                    CommitTextField(title: "Name", value: character.name,
+                                    onEdit: { vm.stageCharacterRename(id: character.id, to: $0) }) {
+                        vm.renameCharacter(id: character.id, to: $0)
+                    }
+                    .frame(width: 150)
+                    .disabled(vm.isBusy)
                     TextField("Prompt fragment", text: $character.promptFragment, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                     Menu {
@@ -426,8 +522,12 @@ struct StoryImportSheet: View {
             NeuSectionHeader("Settings (\(draftBinding.wrappedValue.settings.count))", icon: "map")
             ForEach(draftBinding.settings) { $setting in
                 HStack(alignment: .top, spacing: 8) {
-                    CommitTextField(title: "Name", value: setting.name) { vm.renameSetting(id: setting.id, to: $0) }
-                        .frame(width: 150)
+                    CommitTextField(title: "Name", value: setting.name,
+                                    onEdit: { vm.stageSettingRename(id: setting.id, to: $0) }) {
+                        vm.renameSetting(id: setting.id, to: $0)
+                    }
+                    .frame(width: 150)
+                    .disabled(vm.isBusy)
                     TextField("Prompt fragment", text: $setting.promptFragment, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                     Button {
@@ -507,6 +607,8 @@ struct StoryImportSheet: View {
     }
 
     private func createProject() {
+        // End editing so a focused name field commits; `create` also applies any staged rename.
+        NSApp.keyWindow?.makeFirstResponder(nil)
         let preset = modelConfigs.first { defaultsChoice == "preset:\($0.id.uuidString)" }
         let source = projects.first { defaultsChoice == "project:\($0.id.uuidString)" }
         if let project = vm.create(in: modelContext, preset: preset, defaultsProject: source) {
@@ -520,6 +622,8 @@ struct StoryImportSheet: View {
 private struct CommitTextField: View {
     let title: String
     let value: String
+    /// Called on each edit while focused (lets the owner stage an uncommitted value).
+    var onEdit: (String) -> Void = { _ in }
     let onCommit: (String) -> Void
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -529,6 +633,7 @@ private struct CommitTextField: View {
             .textFieldStyle(.roundedBorder)
             .focused($focused)
             .onAppear { text = value }
+            .onChange(of: text) { _, new in if focused { onEdit(new) } }
             .onChange(of: value) { _, new in if !focused { text = new } }
             .onSubmit { commit() }
             .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
