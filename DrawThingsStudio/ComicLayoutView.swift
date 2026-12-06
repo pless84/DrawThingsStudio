@@ -1,0 +1,264 @@
+//
+//  ComicLayoutView.swift
+//  DrawThingsStudio
+//
+//  Story Studio "Comic" mode: page thumbnails | page editor (WYSIWYG canvas) | inspector
+//  (template, panel crop, balloon, tray, auto-layout, export).
+//
+
+import SwiftUI
+import SwiftData
+
+struct ComicLayoutView: View {
+    @ObservedObject var vm: ComicLayoutViewModel
+    @State private var scope: ExportScope = .chapter
+    @State private var exportError: String?
+
+    var body: some View {
+        HSplitView {
+            ComicPagesColumn(vm: vm)
+                .frame(minWidth: 140, idealWidth: 170, maxWidth: 230)
+
+            Group {
+                if let page = vm.selectedPage, page.chapter != nil {
+                    ComicPageEditorView(vm: vm, page: page)
+                } else {
+                    emptyEditor
+                }
+            }
+            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.neuBackground)
+
+            inspectorColumn
+                .frame(minWidth: 250, idealWidth: 290, maxWidth: 360)
+        }
+        .alert("Export failed", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
+        }
+    }
+
+    private var emptyEditor: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "rectangle.3.group")
+                .font(.system(size: 40))
+                .foregroundColor(.neuTextSecondary)
+            if vm.chapter == nil {
+                Text("Select a chapter to lay out its pages")
+                    .foregroundColor(.neuTextSecondary)
+            } else {
+                Text("No page selected")
+                    .foregroundColor(.neuTextSecondary)
+                Text("Approve panels in Scenes mode, then run Auto-layout.")
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Inspector
+
+    private var inspectorColumn: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                pageSection
+                if let placement = vm.selectedPlacement {
+                    Divider()
+                    ComicPanelInspector(vm: vm, placement: placement)
+                }
+                if let balloon = vm.selectedBalloon {
+                    Divider()
+                    ComicBalloonInspector(vm: vm, balloon: balloon)
+                }
+                Divider()
+                ComicSceneTray(vm: vm)
+                Divider()
+                exportSection
+            }
+            .padding(14)
+        }
+        .neuBackground()
+    }
+
+    private var pageSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NeuSectionHeader("Page", icon: "doc.richtext")
+
+            Picker("Template", selection: Binding(
+                get: { vm.selectedPage?.templateId ?? ComicLayoutViewModel.defaultTemplateId },
+                set: { id in if let page = vm.selectedPage { vm.setTemplate(id, for: page) } }
+            )) {
+                ForEach(ComicTemplates.all) { t in
+                    Text(t.name).tag(t.id)
+                }
+            }
+            .pickerStyle(.menu)
+            .disabled(vm.selectedPage == nil)
+            .accessibilityIdentifier("comic.templatePicker")
+
+            HStack(spacing: 8) {
+                Button {
+                    vm.autoLayoutChapter()
+                } label: {
+                    Label("Auto-layout chapter", systemImage: "rectangle.3.group")
+                }
+                .buttonStyle(NeumorphicButtonStyle(isProminent: true))
+                .disabled(vm.chapter == nil)
+                .help("Create pages for approved panels that are not placed yet")
+                .accessibilityIdentifier("comic.autoLayout")
+
+                Button {
+                    if let page = vm.selectedPage { vm.relayoutPage(page) }
+                } label: {
+                    Image(systemName: "text.bubble")
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .disabled(vm.selectedPage == nil)
+                .help("Re-layout this page's balloons (edited balloons are kept)")
+                .accessibilityIdentifier("comic.relayoutPage")
+            }
+        }
+    }
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NeuSectionHeader("Export", icon: "square.and.arrow.up")
+
+            Picker("Scope", selection: $scope) {
+                Text("Chapter").tag(ExportScope.chapter)
+                Text("Project").tag(ExportScope.project)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityIdentifier("comic.exportScope")
+
+            HStack(spacing: 8) {
+                Button {
+                    runExport(.pdf)
+                } label: {
+                    Label("Export PDF", systemImage: "doc.richtext")
+                }
+                .buttonStyle(NeumorphicButtonStyle())
+                .disabled(vm.isExporting || vm.chapter == nil)
+                .accessibilityIdentifier("comic.exportPDF")
+
+                Button {
+                    runExport(.cbz)
+                } label: {
+                    Label("Export CBZ", systemImage: "books.vertical")
+                }
+                .buttonStyle(NeumorphicButtonStyle())
+                .disabled(vm.isExporting || vm.chapter == nil)
+                .accessibilityIdentifier("comic.exportCBZ")
+            }
+
+            if vm.isExporting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Rendering pages…")
+                        .font(.caption)
+                        .foregroundColor(.neuTextSecondary)
+                }
+            }
+        }
+    }
+
+    private func runExport(_ format: ExportFormat) {
+        Task {
+            do {
+                try await vm.export(format: format, scope: scope)
+            } catch {
+                exportError = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - Pages column
+
+struct ComicPagesColumn: View {
+    @ObservedObject var vm: ComicLayoutViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                NeuSectionHeader("Pages", icon: "doc.on.doc")
+                Spacer()
+                Button { vm.addPage() } label: { Image(systemName: "plus") }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .disabled(vm.chapter == nil)
+                    .help("Add empty page")
+                    .accessibilityIdentifier("comic.addPage")
+            }
+            .padding(10)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    let pages = vm.chapter?.sortedPages ?? []
+                    ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
+                        thumbnail(page, index: index, count: pages.count)
+                    }
+                }
+                .padding(10)
+            }
+
+            if let page = vm.selectedPage {
+                Divider()
+                HStack(spacing: 6) {
+                    Button { vm.movePage(page, by: -1) } label: { Image(systemName: "arrow.up") }
+                        .help("Move page earlier")
+                    Button { vm.movePage(page, by: 1) } label: { Image(systemName: "arrow.down") }
+                        .help("Move page later")
+                    Spacer()
+                    Button { vm.deletePage(page) } label: { Image(systemName: "trash") }
+                        .help("Delete page (its panels return to the tray)")
+                        .accessibilityIdentifier("comic.deletePage")
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .padding(8)
+            }
+        }
+        .neuBackground()
+    }
+
+    private func thumbnail(_ page: ComicPage, index: Int, count: Int) -> some View {
+        let selected = vm.selectedPage?.id == page.id
+        let size = vm.pageSize(for: page)
+        let width: CGFloat = 110
+        let scale = width / max(size.width, 1)
+        return VStack(spacing: 4) {
+            Group {
+                if let image = ComicPageRenderer.renderImage(vm.renderable(page), scale: scale * 2) {
+                    Image(decorative: image, scale: 2)
+                        .resizable()
+                        .interpolation(.medium)
+                } else {
+                    Rectangle().fill(Color.white)
+                }
+            }
+            .frame(width: width, height: size.height * scale)
+            .overlay(Rectangle().stroke(selected ? Color.neuAccent : Color.black.opacity(0.2),
+                                        lineWidth: selected ? 3 : 1))
+            Text("Page \(index + 1)")
+                .font(.caption2)
+                .foregroundColor(selected ? .neuAccent : .neuTextSecondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { vm.selectedPage = page; vm.selectPlacement(nil) }
+        .contextMenu {
+            Button("Move Earlier") { vm.movePage(page, by: -1) }.disabled(index == 0)
+            Button("Move Later") { vm.movePage(page, by: 1) }.disabled(index == count - 1)
+            Button("Re-layout Balloons") { vm.relayoutPage(page) }
+            Divider()
+            Button("Delete Page", role: .destructive) { vm.deletePage(page) }
+        }
+        .accessibilityIdentifier("comic.page_\(index + 1)")
+    }
+}

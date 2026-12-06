@@ -22,6 +22,26 @@ struct DialogueLine: Codable, Equatable, Hashable {
     var kind: BalloonKind
 }
 
+extension DialogueLine {
+    /// Converts legacy free-text dialogue into lines. Each non-empty line of the form
+    /// "Name: text" splits at the first colon; other lines get an empty speaker name. Speakers
+    /// matching a character's name (case-insensitive) are linked to that character.
+    static func parseLegacy(_ text: String, characters: [StoryCharacter]) -> [DialogueLine] {
+        text.split(whereSeparator: \.isNewline).compactMap { raw in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { return nil }
+            guard let colon = line.firstIndex(of: ":") else {
+                return DialogueLine(speakerCharacterId: nil, speakerName: "", text: line, kind: .speech)
+            }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let body = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            let match = characters.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            return DialogueLine(speakerCharacterId: match?.id, speakerName: match?.name ?? name,
+                                text: body, kind: .speech)
+        }
+    }
+}
+
 // MARK: - Schema
 
 /// Single source of truth for the SwiftData model list (app + tests).

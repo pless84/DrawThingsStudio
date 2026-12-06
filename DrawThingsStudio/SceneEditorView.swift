@@ -65,6 +65,8 @@ struct SceneEditorView: View {
         .onChange(of: scene.cameraAngle) { _, _ in viewModel.updateAssembledPrompt() }
         .onChange(of: scene.mood) { _, _ in viewModel.updateAssembledPrompt() }
         .onChange(of: scene.composition) { _, _ in viewModel.updateAssembledPrompt() }
+        .onChange(of: scene.dialogueLinesJSON) { _, _ in viewModel.sceneContentChanged(scene) }
+        .onChange(of: scene.narratorText) { _, _ in viewModel.sceneContentChanged(scene) }
     }
 
     // MARK: - Scene Header
@@ -356,29 +358,19 @@ struct SceneEditorView: View {
                 .accessibilityIdentifier("sceneEditor_action")
             }
 
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Dialogue")
-                        .font(.subheadline)
-                        .foregroundColor(.neuTextSecondary)
-                    TextField("\"Character speech...\"", text: Binding(
-                        get: { scene.dialogueText ?? "" },
-                        set: { scene.dialogueText = $0.isEmpty ? nil : $0 }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Narrator Text")
-                        .font(.subheadline)
-                        .foregroundColor(.neuTextSecondary)
-                    TextField("Caption or narration", text: Binding(
-                        get: { scene.narratorText ?? "" },
-                        set: { scene.narratorText = $0.isEmpty ? nil : $0 }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Narrator Text")
+                    .font(.subheadline)
+                    .foregroundColor(.neuTextSecondary)
+                TextField("Caption or narration", text: Binding(
+                    get: { scene.narratorText ?? "" },
+                    set: { scene.narratorText = $0.isEmpty ? nil : $0 }
+                ))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("sceneEditor_narration")
             }
+
+            DialogueLinesEditor(scene: scene, characters: project.characters.sorted { $0.sortOrder < $1.sortOrder })
         }
     }
 
@@ -610,5 +602,155 @@ struct SceneEditorView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Structured Dialogue Editor
+
+/// Edits `scene.dialogueLines`: one row per line with speaker, text and balloon kind.
+/// Legacy free-text dialogue (no JSON) is shown read-only with a "Convert" action.
+struct DialogueLinesEditor: View {
+    @Bindable var scene: StoryScene
+    let characters: [StoryCharacter]
+
+    private static let otherTag = "other"
+    private static let kinds: [BalloonKind] = [.speech, .thought, .shout]
+
+    private var legacyText: String? {
+        guard scene.dialogueLinesJSON == nil, let text = scene.dialogueText,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Dialogue")
+                    .font(.subheadline)
+                    .foregroundColor(.neuTextSecondary)
+                Spacer()
+                Button {
+                    var lines = scene.dialogueLines
+                    let first = characters.first
+                    lines.append(DialogueLine(speakerCharacterId: first?.id, speakerName: first?.name ?? "",
+                                              text: "", kind: .speech))
+                    scene.dialogueLines = lines
+                } label: {
+                    Label("Add Line", systemImage: "plus")
+                        .font(.caption)
+                }
+                .buttonStyle(NeumorphicPlainButtonStyle())
+                .disabled(legacyText != nil)
+                .accessibilityIdentifier("sceneEditor_addDialogueLine")
+            }
+
+            if let legacy = legacyText {
+                Text(legacy)
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .neuInset(cornerRadius: 8)
+                HStack {
+                    Text("Legacy free-text dialogue. Convert to edit speakers and balloon kinds.")
+                        .font(.caption2)
+                        .foregroundColor(.neuTextSecondary)
+                    Spacer()
+                    Button("Convert") {
+                        scene.dialogueLines = DialogueLine.parseLegacy(legacy, characters: characters)
+                    }
+                    .buttonStyle(NeumorphicButtonStyle())
+                    .accessibilityIdentifier("sceneEditor_convertDialogue")
+                }
+            } else if scene.dialogueLines.isEmpty {
+                Text("No dialogue. Add lines to letter speech balloons in Comic mode.")
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+            } else {
+                ForEach(Array(scene.dialogueLines.indices), id: \.self) { index in
+                    row(index)
+                }
+            }
+        }
+    }
+
+    private func row(_ index: Int) -> some View {
+        HStack(spacing: 6) {
+            Picker("Speaker", selection: speakerBinding(index)) {
+                ForEach(characters) { c in
+                    Text(c.name).tag(c.id.uuidString)
+                }
+                Divider()
+                Text("Narrator/Other").tag(Self.otherTag)
+            }
+            .labelsHidden()
+            .frame(width: 120)
+
+            if line(index)?.speakerCharacterId == nil {
+                TextField("Name", text: field(index, \.speakerName))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+            }
+
+            TextField("Line", text: field(index, \.text))
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("sceneEditor_dialogueText_\(index)")
+
+            Picker("Kind", selection: field(index, \.kind)) {
+                ForEach(Self.kinds, id: \.self) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 86)
+
+            Button {
+                var lines = scene.dialogueLines
+                guard lines.indices.contains(index) else { return }
+                lines.remove(at: index)
+                scene.dialogueLines = lines
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(NeumorphicIconButtonStyle())
+            .help("Remove line")
+        }
+    }
+
+    private func line(_ index: Int) -> DialogueLine? {
+        let lines = scene.dialogueLines
+        return lines.indices.contains(index) ? lines[index] : nil
+    }
+
+    private func update(_ index: Int, _ change: (inout DialogueLine) -> Void) {
+        var lines = scene.dialogueLines
+        guard lines.indices.contains(index) else { return }
+        change(&lines[index])
+        scene.dialogueLines = lines
+    }
+
+    private func field<T>(_ index: Int, _ keyPath: WritableKeyPath<DialogueLine, T>) -> Binding<T> where T: Equatable {
+        Binding(
+            get: { line(index)?[keyPath: keyPath] ?? DialogueLine(speakerCharacterId: nil, speakerName: "", text: "", kind: .speech)[keyPath: keyPath] },
+            set: { value in update(index) { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func speakerBinding(_ index: Int) -> Binding<String> {
+        Binding(
+            get: { line(index)?.speakerCharacterId?.uuidString ?? Self.otherTag },
+            set: { tag in
+                update(index) { l in
+                    if let c = characters.first(where: { $0.id.uuidString == tag }) {
+                        l.speakerCharacterId = c.id
+                        l.speakerName = c.name
+                    } else {
+                        l.speakerCharacterId = nil
+                        if characters.contains(where: { $0.name == l.speakerName }) { l.speakerName = "" }
+                    }
+                }
+            }
+        )
     }
 }

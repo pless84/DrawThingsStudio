@@ -41,7 +41,7 @@ enum ComicLayoutError: LocalizedError, Equatable {
 final class ComicLayoutViewModel: ObservableObject {
 
     static let exportFolderBookmarkKey = "dts.comicExportFolderBookmark"
-    static let defaultTemplateId = "grid2x2"
+    nonisolated static let defaultTemplateId = "grid2x2"
 
     private let logger = Logger(subsystem: "com.drawthingsstudio", category: "comic-layout")
     private let context: ModelContext

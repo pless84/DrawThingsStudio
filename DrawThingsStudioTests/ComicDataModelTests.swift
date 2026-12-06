@@ -24,6 +24,16 @@ final class ComicDataModelTests: XCTestCase {
         XCTAssertNil(scene.dialogueText)
     }
 
+    func testParseLegacyDialogueSplitsNameColonLines() {
+        let mia = StoryCharacter(name: "Mia", promptFragment: "")
+        let lines = DialogueLine.parseLegacy("Mia: Hi there\n\n  tom : Time is 10:30\nJust a line", characters: [mia])
+        XCTAssertEqual(lines, [
+            DialogueLine(speakerCharacterId: mia.id, speakerName: "Mia", text: "Hi there", kind: .speech),
+            DialogueLine(speakerCharacterId: nil, speakerName: "tom", text: "Time is 10:30", kind: .speech),
+            DialogueLine(speakerCharacterId: nil, speakerName: "", text: "Just a line", kind: .speech)
+        ])
+    }
+
     func testDialogueLinesEmptyWhenNil() {
         let scene = StoryScene(title: "S", sceneDescription: "d")
         XCTAssertEqual(scene.dialogueLines, [])
