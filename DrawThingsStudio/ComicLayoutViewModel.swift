@@ -70,8 +70,8 @@ final class ComicLayoutViewModel: ObservableObject {
     private var missingImages: Set<UUID> = []
     /// Bumped when the whole image cache is cleared; background decodes started before are dropped.
     private var imageCacheEpoch = 0
-    /// Per-variant retry counter, bumped when a variant's failed load is reset; a background decode
-    /// started before the reset is dropped so its stale result can't undo the retry.
+    /// Per-variant retry counter, bumped when a variant's failed load is reset; a failure from a
+    /// background decode started before the reset is dropped so it can't undo the retry.
     private var imageRetryCounts: [UUID: Int] = [:]
     /// Decodes a variant image from its file path or stored data. Replaceable for tests.
     var imageDecoder: @Sendable (_ path: String?, _ data: Data?) -> CGImage? = { path, data in
@@ -463,9 +463,14 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Placements whose scene is gone are skipped by the renderer, so they are not counted.
     /// Images are decoded off the main actor first (see `prefetchImages`), so this doesn't block
     /// the UI, and the export that follows reuses them. The count itself only reads the cache and
-    /// never decodes; if the calling task is cancelled the result is meaningless.
+    /// never decodes. If the calling task is cancelled, the whole image cache is released (the open
+    /// chapter reloads lazily) and the result (0) is meaningless.
     func placeholderPanelCount(scope: ExportScope) async -> Int {
         await prefetchImages(scope: scope)
+        if Task.isCancelled {
+            clearImageCache()
+            return 0
+        }
         return exportPlacements(scope: scope).reduce(0) { count, item in
             guard let variant = item.scene.approvedVariant else { return count + 1 }
             return count + (imageCache[variant.id] == nil ? 1 : 0)
@@ -493,7 +498,8 @@ final class ComicLayoutViewModel: ObservableObject {
     /// the image cache (or marks them missing), so rendering the scope afterwards never decodes on
     /// the main actor. State can change while a batch decodes (another variant approved, a chapter
     /// switch, a scene asking to retry a failed image), so it repeats until a pass finds nothing
-    /// left to load; results that went stale during their decode are dropped and loaded again.
+    /// left to load. A failure that went stale during its decode (a retry was requested meanwhile)
+    /// is dropped and loaded again; a successfully decoded image is always kept.
     /// Each pass only loads what is still missing, so it ends as soon as the scope stops changing;
     /// it also stops when the calling task is cancelled.
     func prefetchImages(scope: ExportScope) async {
@@ -518,8 +524,12 @@ final class ComicLayoutViewModel: ObservableObject {
             work.map { job in decode(job.path, job.data) }
         }.value
         guard epoch == imageCacheEpoch else { return true }       // cache was cleared meanwhile
-        for (job, image) in zip(jobs, images) where imageRetryCounts[job.id, default: 0] == job.retry {
-            if let image { imageCache[job.id] = image } else { missingImages.insert(job.id) }
+        for (job, image) in zip(jobs, images) {
+            if let image {
+                imageCache[job.id] = image          // a good image is kept even if a retry came in
+            } else if imageRetryCounts[job.id, default: 0] == job.retry {
+                missingImages.insert(job.id)        // a failure is recorded only if it isn't stale
+            }
         }
         return true
     }
@@ -557,7 +567,10 @@ final class ComicLayoutViewModel: ObservableObject {
     func makeExportData(format: ExportFormat, scope: ExportScope) async throws -> Data {
         guard let project else { throw ComicLayoutError.noProject }
         await prefetchImages(scope: scope)
-        try Task.checkCancellation()
+        if Task.isCancelled {
+            clearImageCache()                       // release the image cache; the open chapter reloads lazily
+            throw CancellationError()
+        }
         let pages = exportPages(scope: scope)
         // The pages now hold the decoded images they need; drop the cache so a project-wide export
         // does not keep every chapter's images alive (the open chapter reloads lazily).

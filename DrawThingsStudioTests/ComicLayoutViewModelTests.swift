@@ -840,6 +840,82 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertFalse(gate.calls.contains(true), "no image may be decoded on the main thread")
     }
 
+    /// A retry requested while an image is loading must not throw away an image that loaded fine.
+    func testRetryMidFlightKeepsSuccessfullyLoadedImage() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-keep-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("ok.png")
+        try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0], imagePaths: [0: url.path])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: false)
+        comic.imageDecoder = gate.decode
+        let check = Task { await comic.placeholderPanelCount(scope: .chapter) }
+        try await gate.waitUntilFirstCallBlocks()
+        comic.sceneDidChange(scenes[0])                  // e.g. the user edits dialogue mid-check
+        gate.release()
+
+        let count = await check.value
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(gate.calls.count, 1, "the good image is kept, not loaded a second time")
+    }
+
+    /// A cancelled export frees the images it loaded instead of keeping them until the next clear.
+    func testCancelledExportReleasesLoadedImages() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-cancel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("p.png")
+        try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+        let (project, chapter, _) = makeChapter(count: 1, approved: [0], imagePaths: [0: url.path])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: false)
+        comic.imageDecoder = gate.decode
+        let export = Task { try await comic.makeExportData(format: .pdf, scope: .chapter) }
+        try await gate.waitUntilFirstCallBlocks()
+        export.cancel()
+        gate.release()
+
+        do {
+            _ = try await export.value
+            XCTFail("a cancelled export must not produce data")
+        } catch is CancellationError {
+        }
+        XCTAssertEqual(comic.cachedImageCount, 0, "images loaded for the cancelled export are released")
+    }
+
+    /// A cancelled export check frees the images it loaded.
+    func testCancelledCheckReleasesLoadedImages() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-cancelcheck-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("p.png")
+        try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+        let (project, chapter, _) = makeChapter(count: 1, approved: [0], imagePaths: [0: url.path])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: false)
+        comic.imageDecoder = gate.decode
+        let check = Task { await comic.placeholderPanelCount(scope: .chapter) }
+        try await gate.waitUntilFirstCallBlocks()
+        check.cancel()
+        gate.release()
+        _ = await check.value
+        XCTAssertEqual(comic.cachedImageCount, 0, "images loaded for the cancelled check are released")
+    }
+
     // MARK: - Helpers
 
     private func writePNG(gray: CGFloat, width: Int, height: Int, to url: URL) throws {
