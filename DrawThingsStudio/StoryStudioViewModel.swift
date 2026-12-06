@@ -52,7 +52,8 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Private
 
-    private var client: (any DrawThingsProvider)?
+    /// Internal (not private) so unit tests can inject a fake provider.
+    var client: (any DrawThingsProvider)?
     private var generationTask: Task<Void, Never>?
     private var modelContext: ModelContext?
 
@@ -397,6 +398,9 @@ final class StoryStudioViewModel: ObservableObject {
             }
         )
 
+        // The clients don't observe cancellation, so honour it here, before any variant is saved.
+        try Task.checkCancellation()
+
         // Save variants and persist to GeneratedImages on disk.
         // Images are stored as files via ImageStorageManager (not as Data
         // blobs in SwiftData) to prevent SQLite store bloat. The variant
@@ -454,9 +458,10 @@ final class StoryStudioViewModel: ObservableObject {
     }
 
     /// Sequential batch. Skips scenes that already have variants. Cancel cancels the task,
-    /// aborting the in-flight panel (no partial variant is saved) and skipping the rest. If one panel fails, errorMessage is recorded (last failure wins) and
-    /// the batch continues with the next panel; Draw Things being unreachable will thus
-    /// fail each panel quickly rather than abort.
+    /// aborting the in-flight panel (no partial variant is saved) and skipping the rest.
+    /// If one panel fails the batch continues with the next one; at the end errorMessage
+    /// reads "<k> of <N> panels failed: <last error>". Draw Things being unreachable will
+    /// thus fail each panel quickly rather than abort.
     private func runBatch(scenes: [StoryScene], project: StoryProject) {
         guard !isGenerating else { return }
         guard !project.baseModelName.isEmpty else {
@@ -474,6 +479,7 @@ final class StoryStudioViewModel: ObservableObject {
 
         generationTask = Task {
             var failures = 0
+            var lastError = ""
             for (index, scene) in pending.enumerated() {
                 if Task.isCancelled { break }
                 batchProgress = (done: index, total: pending.count)
@@ -485,11 +491,15 @@ final class StoryStudioViewModel: ObservableObject {
                 } catch {
                     if Task.isCancelled { break }
                     failures += 1
-                    errorMessage = "\(scene.title): \(error.localizedDescription)"
+                    lastError = "\(scene.title): \(error.localizedDescription)"
                 }
             }
             if !Task.isCancelled {
-                if failures == 0 { progress = .complete }
+                if failures > 0 {
+                    errorMessage = "\(failures) of \(pending.count) panels failed: \(lastError)"
+                } else {
+                    progress = .complete
+                }
                 batchProgress = nil
                 isGenerating = false
             }
