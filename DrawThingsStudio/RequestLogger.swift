@@ -102,24 +102,37 @@ final class RequestLogger {
     /// Opens a file in its default app. Replaceable for tests.
     var openFile: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
-    /// True while an "Open log" request waits for pending writes (main actor only).
-    private var isOpenPending = false
+    /// How long "Open log" waits for pending writes before opening the file anyway.
+    var openLogTimeout: TimeInterval = 2
+
+    /// The "Open log" request waiting for pending writes, if any (main actor only).
+    private var pendingOpenID: UUID?
 
     /// Opens the log once every pending write (and clear) has landed, so it shows the current file.
     /// Returns immediately: the open is queued behind the writes and then runs on the main thread,
-    /// so a slow or stalled disk never freezes the UI. Clicks while an open is still pending are
-    /// folded into that open.
+    /// so a slow or stalled disk never freezes the UI. If the writes haven't landed within
+    /// `openLogTimeout` (hung disk), the file is opened anyway, possibly without the newest entries.
+    /// Each request opens the file once, whichever comes first; clicks while one is pending are
+    /// folded into it.
     func openLog() {
-        guard let url = logFileURL, !isOpenPending else { return }
-        isOpenPending = true
+        guard let url = logFileURL, pendingOpenID == nil else { return }
+        let id = UUID()
+        pendingOpenID = id
         writeQueue.async {
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    self.isOpenPending = false
-                    self.openFile(url)
-                }
+                MainActor.assumeIsolated { self.finishOpen(id, url: url) }
             }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + openLogTimeout) {
+            MainActor.assumeIsolated { self.finishOpen(id, url: url) }
+        }
+    }
+
+    /// Opens the file for request `id` unless that request was already served.
+    private func finishOpen(_ id: UUID, url: URL) {
+        guard pendingOpenID == id else { return }
+        pendingOpenID = nil
+        openFile(url)
     }
 
     // MARK: - Private

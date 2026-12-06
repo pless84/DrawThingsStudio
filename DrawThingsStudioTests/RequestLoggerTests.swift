@@ -44,6 +44,7 @@ final class RequestLoggerTests: XCTestCase {
     /// open the file only after those writes have landed.
     func testOpenLogDoesNotBlockAndOpensAfterPendingWrites() throws {
         let logger = RequestLogger(logFileURL: logURL)
+        logger.openLogTimeout = 30                        // the stall here is shorter than the timeout
         var contentsWhenOpened: String?
         let opened = expectation(description: "log opened")
         logger.openFile = { [logURL] url in
@@ -71,6 +72,7 @@ final class RequestLoggerTests: XCTestCase {
     /// after that open has happened opens it again.
     func testRepeatedOpenLogClicksWhilePendingOpenOnce() throws {
         let logger = RequestLogger(logFileURL: logURL)
+        logger.openLogTimeout = 30                        // the stall here is shorter than the timeout
         var opens = 0
         logger.openFile = { _ in opens += 1 }
 
@@ -91,6 +93,40 @@ final class RequestLoggerTests: XCTestCase {
 
         logger.openLog()                                  // a later click opens again
         drain()
+        XCTAssertEqual(opens, 2)
+    }
+
+    /// If pending writes never finish (hung disk), "Open log" still opens the log after a timeout,
+    /// and only once: when the writes finally land, the log is not opened a second time.
+    func testOpenLogOpensAfterTimeoutWhenDiskHangs() throws {
+        let logger = RequestLogger(logFileURL: logURL)
+        logger.openLogTimeout = 0.2
+        var opens = 0
+        let opened = expectation(description: "log opened despite the hung disk")
+        logger.openFile = { _ in
+            opens += 1
+            if opens == 1 { opened.fulfill() }
+        }
+
+        logger.writeQueue.suspend()                       // hung disk: queued writes never run
+        var resumed = false
+        defer { if !resumed { logger.writeQueue.resume() } }   // a suspended queue must not be released
+        logger.logHTTPRequest(endpoint: "/stuck", body: [:])
+        logger.openLog()
+        wait(for: [opened], timeout: 3)
+        XCTAssertEqual(opens, 1)
+
+        logger.writeQueue.resume()                        // the disk finally recovers
+        resumed = true
+        let drained = expectation(description: "drained")
+        logger.writeQueue.async { DispatchQueue.main.async { drained.fulfill() } }
+        wait(for: [drained], timeout: 5)
+        XCTAssertEqual(opens, 1, "the late, queued open must not open the log a second time")
+
+        logger.openLog()                                  // the next click works normally
+        let reopened = expectation(description: "drained again")
+        logger.writeQueue.async { DispatchQueue.main.async { reopened.fulfill() } }
+        wait(for: [reopened], timeout: 5)
         XCTAssertEqual(opens, 2)
     }
 
