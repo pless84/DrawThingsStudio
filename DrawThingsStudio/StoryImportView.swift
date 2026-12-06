@@ -155,7 +155,62 @@ final class StoryImportViewModel: ObservableObject {
         draft = d
     }
 
+    private static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        return a.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(b.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+    }
+
+    /// Renames a character and rewrites panel `characters` and dialogue `speaker` that referenced the old name.
+    func renameCharacter(id: UUID, to newName: String) {
+        guard var d = draft, let idx = d.characters.firstIndex(where: { $0.id == id }) else { return }
+        let old = d.characters[idx].name
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, old != trimmed else { return }
+        for ci in d.chapters.indices {
+            for pi in d.chapters[ci].panels.indices {
+                for n in d.chapters[ci].panels[pi].characters.indices where Self.same(d.chapters[ci].panels[pi].characters[n], old) {
+                    d.chapters[ci].panels[pi].characters[n] = trimmed
+                }
+                for di in d.chapters[ci].panels[pi].dialogue.indices where Self.same(d.chapters[ci].panels[pi].dialogue[di].speaker, old) {
+                    d.chapters[ci].panels[pi].dialogue[di].speaker = trimmed
+                }
+            }
+        }
+        d.characters[idx].name = trimmed
+        draft = d
+    }
+
+    /// Renames a setting and rewrites panel `setting` references to the old name.
+    func renameSetting(id: UUID, to newName: String) {
+        guard var d = draft, let idx = d.settings.firstIndex(where: { $0.id == id }) else { return }
+        let old = d.settings[idx].name
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, old != trimmed else { return }
+        for ci in d.chapters.indices {
+            for pi in d.chapters[ci].panels.indices where Self.same(d.chapters[ci].panels[pi].setting, old) {
+                d.chapters[ci].panels[pi].setting = trimmed
+            }
+        }
+        d.settings[idx].name = trimmed
+        draft = d
+    }
+
+    /// Deletes a character and removes it from panel `characters`. Dialogue lines are kept; their
+    /// speaker names stay as-is (they become unmatched speakers).
+    func deleteCharacter(id: UUID) {
+        guard var d = draft, let c = d.characters.first(where: { $0.id == id }) else { return }
+        for ci in d.chapters.indices {
+            for pi in d.chapters[ci].panels.indices {
+                d.chapters[ci].panels[pi].characters.removeAll { Self.same($0, c.name) }
+            }
+        }
+        d.characters.removeAll { $0.id == id }
+        draft = d
+    }
+
     func deletePanel(chapterID: UUID, panelID: UUID) {
+        guard !isBusy else { return }
         guard var d = draft, let ci = d.chapters.firstIndex(where: { $0.id == chapterID }) else { return }
         d.chapters[ci].panels.removeAll { $0.id == panelID }
         draft = d
@@ -221,6 +276,7 @@ struct StoryImportSheet: View {
         .padding(24)
         .frame(width: 760, height: 680)
         .neuBackground()
+        .onDisappear { vm.cancel() }
     }
 
     // MARK: Input
@@ -345,8 +401,8 @@ struct StoryImportSheet: View {
             NeuSectionHeader("Characters (\(draftBinding.wrappedValue.characters.count))", icon: "person.2")
             ForEach(draftBinding.characters) { $character in
                 HStack(alignment: .top, spacing: 8) {
-                    TextField("Name", text: $character.name)
-                        .textFieldStyle(.roundedBorder).frame(width: 150)
+                    CommitTextField(title: "Name", value: character.name) { vm.renameCharacter(id: character.id, to: $0) }
+                        .frame(width: 150)
                     TextField("Prompt fragment", text: $character.promptFragment, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                     Menu {
@@ -355,10 +411,11 @@ struct StoryImportSheet: View {
                         }
                         Divider()
                         Button("Delete", role: .destructive) {
-                            vm.draft?.characters.removeAll { $0.id == character.id }
+                            vm.deleteCharacter(id: character.id)
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).fixedSize()
+                    .disabled(vm.isBusy)
                 }
             }
         }
@@ -369,14 +426,15 @@ struct StoryImportSheet: View {
             NeuSectionHeader("Settings (\(draftBinding.wrappedValue.settings.count))", icon: "map")
             ForEach(draftBinding.settings) { $setting in
                 HStack(alignment: .top, spacing: 8) {
-                    TextField("Name", text: $setting.name)
-                        .textFieldStyle(.roundedBorder).frame(width: 150)
+                    CommitTextField(title: "Name", value: setting.name) { vm.renameSetting(id: setting.id, to: $0) }
+                        .frame(width: 150)
                     TextField("Prompt fragment", text: $setting.promptFragment, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                     Button {
                         vm.draft?.settings.removeAll { $0.id == setting.id }
                     } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)
+                    .disabled(vm.isBusy)
                 }
             }
         }
@@ -403,6 +461,7 @@ struct StoryImportSheet: View {
                                     vm.deletePanel(chapterID: chapter.id, panelID: panel.id)
                                 } label: { Image(systemName: "trash") }
                                 .buttonStyle(.borderless)
+                                .disabled(vm.isBusy)
                                 .help("Delete panel")
                             }
                         }
@@ -454,5 +513,29 @@ struct StoryImportSheet: View {
             dismiss()
             onCreated(project)
         }
+    }
+}
+
+/// Text field that edits a local copy and commits on return or focus loss (not per keystroke).
+private struct CommitTextField: View {
+    let title: String
+    let value: String
+    let onCommit: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(title, text: $text)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .onAppear { text = value }
+            .onChange(of: value) { _, new in if !focused { text = new } }
+            .onSubmit { commit() }
+            .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { text = value } else if trimmed != value { onCommit(trimmed) }
     }
 }
