@@ -12,11 +12,17 @@ import DrawThingsClient
 final class RequestLogger {
     static let shared = RequestLogger()
 
-    let logFileURL: URL? = FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-        .appendingPathComponent("DrawThingsStudio/request_log.txt")
+    let logFileURL: URL?
 
-    private init() {
+    private convenience init() {
+        self.init(logFileURL: FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("DrawThingsStudio/request_log.txt"))
+    }
+
+    /// Logger writing to `logFileURL` (tests use a temporary file; the app uses `shared`).
+    init(logFileURL: URL?) {
+        self.logFileURL = logFileURL
         if let url = logFileURL, !FileManager.default.fileExists(atPath: url.path) {
             try? "DrawThingsStudio Request Log\n".write(to: url, atomically: true, encoding: .utf8)
         }
@@ -78,21 +84,34 @@ final class RequestLogger {
 
     // MARK: - Utilities
 
+    /// Empties the log. Runs on the write queue, so entries logged before the clear are written
+    /// first and removed with it, and no write can land in the replaced file.
     func clearLog() {
         guard let url = logFileURL else { return }
-        try? "DrawThingsStudio Request Log\n".write(to: url, atomically: true, encoding: .utf8)
+        writeQueue.async {
+            try? "DrawThingsStudio Request Log\n".write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Waits until every queued log write (and clear) has reached the file.
+    /// Never call from a `writeQueue` closure: `sync` onto its own serial queue deadlocks.
+    func flush() {
+        writeQueue.sync {}
     }
 
     func openLog() {
         guard let url = logFileURL else { return }
+        flush()     // show a just-cleared or just-written log, not the state before it
+
         NSWorkspace.shared.open(url)
     }
 
     // MARK: - Private
 
     /// Serial queue ensures concurrent callers (e.g. HTTP and gRPC in parallel)
-    /// do not interleave writes and corrupt the log file.
-    private let writeQueue = DispatchQueue(
+    /// do not interleave writes and corrupt the log file. Internal (not private) so tests can
+    /// suspend it to control ordering.
+    let writeQueue = DispatchQueue(
         label: "com.drawthingsstudio.requestlogger",
         qos: .background
     )
