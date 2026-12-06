@@ -40,6 +40,33 @@ final class RequestLoggerTests: XCTestCase {
         XCTAssertEqual(try contents(), header, "the clear must come after the entry logged before it")
     }
 
+    /// "Open log" must return at once even if pending writes are slow (e.g. a stalled disk), and still
+    /// open the file only after those writes have landed.
+    func testOpenLogDoesNotBlockAndOpensAfterPendingWrites() throws {
+        let logger = RequestLogger(logFileURL: logURL)
+        var contentsWhenOpened: String?
+        let opened = expectation(description: "log opened")
+        logger.openFile = { [logURL] url in
+            XCTAssertEqual(url, logURL)
+            contentsWhenOpened = try? String(contentsOf: url, encoding: .utf8)
+            opened.fulfill()
+        }
+
+        logger.writeQueue.suspend()                       // simulate a stalled disk
+        logger.logHTTPRequest(endpoint: "/pending", body: [:])
+        logger.clearLog()
+        let queue = logger.writeQueue
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { queue.resume() }   // disk recovers
+
+        let start = Date()
+        logger.openLog()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "Open log must not wait for the disk")
+        XCTAssertNil(contentsWhenOpened, "the file is opened only after pending writes")
+
+        wait(for: [opened], timeout: 5)
+        XCTAssertEqual(contentsWhenOpened, header, "opened after the pending entry and the clear landed")
+    }
+
     func testEntryLoggedAfterClearIsKept() throws {
         let logger = RequestLogger(logFileURL: logURL)
         logger.logHTTPRequest(endpoint: "/old", body: [:])

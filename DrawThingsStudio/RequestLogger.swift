@@ -99,11 +99,19 @@ final class RequestLogger {
         writeQueue.sync {}
     }
 
+    /// Opens a file in its default app. Replaceable for tests.
+    var openFile: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// Opens the log once every pending write (and clear) has landed, so it shows the current file.
+    /// Returns immediately: the open is queued behind the writes and then runs on the main thread,
+    /// so a slow or stalled disk never freezes the UI.
     func openLog() {
         guard let url = logFileURL else { return }
-        flush()     // show a just-cleared or just-written log, not the state before it
-
-        NSWorkspace.shared.open(url)
+        writeQueue.async {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.openFile(url) }
+            }
+        }
     }
 
     // MARK: - Private
