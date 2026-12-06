@@ -1,0 +1,146 @@
+import XCTest
+import CoreGraphics
+@testable import DrawThingsStudio
+
+final class ComicPageRendererTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    /// Solid-colour test image.
+    private func solidImage(width: Int, height: Int, r: CGFloat, g: CGFloat, b: CGFloat) -> CGImage {
+        let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()!
+    }
+
+    /// Pixel sampler. Rather than trusting the source image's own layout (row order, byte order,
+    /// alpha placement), the image is redrawn into a bitmap whose format we own: sRGB, 8 bits per
+    /// component, RGBA, premultiplied-last. In a CGBitmapContext the first row in memory is the
+    /// TOP row of the drawn image, so `(x, y)` here are top-left-origin pixel coordinates — the
+    /// same convention as page coordinates. All sampled pixels are opaque (the page is filled
+    /// white), so premultiplication does not change the values; components are returned 0…1.
+    private func pixel(_ image: CGImage, x: Int, y: Int) -> (r: Double, g: Double, b: Double) {
+        let w = image.width, h = image.height
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        data.withUnsafeMutableBytes { buf in
+            let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        let i = (y * w + x) * 4
+        return (Double(data[i]) / 255, Double(data[i + 1]) / 255, Double(data[i + 2]) / 255)
+    }
+
+    // MARK: - Tests
+
+    func testRendersNonBlankPage() {
+        let red = solidImage(width: 100, height: 100, r: 1, g: 0, b: 0)
+        // Slot deliberately off-centre vertically so a missing/double flip would be caught.
+        let panel = RenderablePanel(slot: CGRect(x: 50, y: 40, width: 100, height: 100), image: red,
+                                    cropZoom: 1, cropOffset: .zero, balloons: [])
+        let page = RenderablePage(pageSize: CGSize(width: 200, height: 300), panels: [panel])
+        let img = ComicPageRenderer.renderImage(page, scale: 1)
+        XCTAssertEqual(img.width, 200)
+        XCTAssertEqual(img.height, 300)
+
+        let c = pixel(img, x: 100, y: 90)
+        XCTAssertGreaterThan(c.r, 0.9)
+        XCTAssertLessThan(c.g, 0.1)
+        XCTAssertLessThan(c.b, 0.1)
+
+        let margin = pixel(img, x: 10, y: 10)
+        XCTAssertGreaterThan(margin.r, 0.98)
+        XCTAssertGreaterThan(margin.g, 0.98)
+        XCTAssertGreaterThan(margin.b, 0.98)
+
+        // Mirror position of the slot centre under a vertical flip must be white.
+        let mirrored = pixel(img, x: 100, y: 210)
+        XCTAssertGreaterThan(mirrored.g, 0.98)
+    }
+
+    func testMissingImageRendersPlaceholder() {
+        let panel = RenderablePanel(slot: CGRect(x: 20, y: 20, width: 160, height: 160), image: nil,
+                                    cropZoom: 1, cropOffset: .zero, balloons: [])
+        let page = RenderablePage(pageSize: CGSize(width: 200, height: 300), panels: [panel])
+        let img = ComicPageRenderer.renderImage(page, scale: 1)
+        // Sample just off the exact centre so the "Missing image" label glyphs are avoided.
+        let c = pixel(img, x: 100, y: 50)
+        XCTAssertEqual(c.r, 0.85, accuracy: 0.03)
+        XCTAssertEqual(c.g, 0.85, accuracy: 0.03)
+        XCTAssertEqual(c.b, 0.85, accuracy: 0.03)
+    }
+
+    func testLongTextShrinksThenGrowsBalloon() {
+        let text = String(repeating: "word ", count: 80)   // 400 characters
+        XCTAssertEqual(text.count, 400)
+        XCTAssertEqual(ComicPageRenderer.fittedFontSize(text: text, in: CGSize(width: 100, height: 40)), 7)
+
+        let balloon = RenderableBalloon(kind: .speech, text: text,
+                                        frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.2),
+                                        tail: CGPoint(x: 0.3, y: 0.6))
+        let fitted = ComicPageRenderer.balloonFrameFitting(balloon, panelSize: CGSize(width: 200, height: 200))
+        XCTAssertGreaterThan(fitted.height, 0.2)
+        XCTAssertLessThanOrEqual(fitted.height, 0.6 + 1e-9)
+        XCTAssertEqual(fitted.width, 0.5, accuracy: 1e-9)
+    }
+
+    func testShortTextKeepsMaxFont() {
+        XCTAssertEqual(ComicPageRenderer.fittedFontSize(text: "Hi!", in: CGSize(width: 100, height: 40)), 14)
+        let balloon = RenderableBalloon(kind: .speech, text: "Hi!",
+                                        frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.2),
+                                        tail: CGPoint(x: 0.3, y: 0.6))
+        XCTAssertEqual(ComicPageRenderer.balloonFrameFitting(balloon, panelSize: CGSize(width: 200, height: 200)),
+                       balloon.frame)
+    }
+
+    func testUSComicPageSize() {
+        let p = StoryProject(name: "T", outputWidth: 1024, outputHeight: 1024)
+        p.comicPageSize = "usComic"
+        let size = ComicPageRenderer.pageSize(for: p)
+        XCTAssertEqual(size.width, 477, accuracy: 0.001)
+        XCTAssertEqual(size.height, 738, accuracy: 0.001)
+    }
+
+    func testBalloonDrawsWhiteOverImage() {
+        let red = solidImage(width: 100, height: 100, r: 1, g: 0, b: 0)
+        let balloon = RenderableBalloon(kind: .speech, text: "",
+                                        frame: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                                        tail: CGPoint(x: 0.9, y: 0.95))
+        let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 200, height: 200), image: red,
+                                    cropZoom: 1, cropOffset: .zero, balloons: [balloon])
+        let img = ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 200, height: 200),
+                                                               panels: [panel]), scale: 2)
+        XCTAssertEqual(img.width, 400)
+        let centre = pixel(img, x: 200, y: 200)
+        XCTAssertGreaterThan(centre.g, 0.98)     // white balloon fill
+        let corner = pixel(img, x: 40, y: 40)
+        XCTAssertLessThan(corner.g, 0.1)         // red image outside balloon
+    }
+
+    func testCropOffsetMovesImageEdgeToSlotEdge() {
+        // 200×100 image: left half red, right half blue, into a 100×100 slot (aspect-fill → 200×100).
+        let ctx = CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        let image = ctx.makeImage()!
+
+        func render(offsetX: CGFloat) -> CGImage {
+            let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 100, height: 100), image: image,
+                                        cropZoom: 1, cropOffset: CGPoint(x: offsetX, y: 0), balloons: [])
+            return ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 100, height: 100),
+                                                                panels: [panel]), scale: 1)
+        }
+        // +1: image's left edge meets slot's left edge → slot shows the red half.
+        XCTAssertGreaterThan(pixel(render(offsetX: 1), x: 50, y: 50).r, 0.9)
+        // −1: image's right edge meets slot's right edge → slot shows the blue half.
+        XCTAssertGreaterThan(pixel(render(offsetX: -1), x: 50, y: 50).b, 0.9)
+    }
+}
