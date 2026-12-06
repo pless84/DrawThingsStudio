@@ -64,12 +64,16 @@ nonisolated enum ComicExporter {
         zip.addFile(name: "ComicInfo.xml", data: Data(comicInfoXML(metadata).utf8))
         let scale = CGFloat(dpi) / 72
         for (i, page) in pages.enumerated() {
-            guard let image = ComicPageRenderer.renderImage(page, scale: scale) else {
-                throw ComicExportError.renderFailed(page: i + 1)
-            }
-            let rep = NSBitmapImageRep(cgImage: image)
-            guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]) else {
-                throw ComicExportError.encodeFailed(page: i + 1)
+            // Release each full-resolution bitmap before rendering the next page.
+            let jpeg: Data = try autoreleasepool {
+                guard let image = ComicPageRenderer.renderImage(page, scale: scale) else {
+                    throw ComicExportError.renderFailed(page: i + 1)
+                }
+                let rep = NSBitmapImageRep(cgImage: image)
+                guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9]) else {
+                    throw ComicExportError.encodeFailed(page: i + 1)
+                }
+                return jpeg
             }
             zip.addFile(name: pageFileName(i), data: jpeg)
         }
@@ -95,18 +99,24 @@ nonisolated enum ComicExporter {
         String(format: "%04d.jpg", index + 1)
     }
 
+    /// XML-escapes per Unicode scalar (so "&" followed by a combining mark is still escaped) and
+    /// drops control characters that are illegal in XML 1.0 (U+0000–U+0008, U+000B, U+000C,
+    /// U+000E–U+001F). Tab, LF and CR are kept.
     private static func escape(_ s: String) -> String {
-        var out = ""
-        for ch in s {
-            switch ch {
-            case "&": out += "&amp;"
-            case "<": out += "&lt;"
-            case ">": out += "&gt;"
-            case "\"": out += "&quot;"
-            case "'": out += "&apos;"
-            default: out.append(ch)
+        var out = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars {
+            switch scalar {
+            case "&": out.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": out.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": out.append(contentsOf: "&gt;".unicodeScalars)
+            case "\"": out.append(contentsOf: "&quot;".unicodeScalars)
+            case "'": out.append(contentsOf: "&apos;".unicodeScalars)
+            case "\t", "\n", "\r": out.append(scalar)
+            default:
+                if scalar.value < 0x20 { continue }
+                out.append(scalar)
             }
         }
-        return out
+        return String(out)
     }
 }

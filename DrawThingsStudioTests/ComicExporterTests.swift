@@ -120,6 +120,25 @@ final class ComicExporterTests: XCTestCase {
         XCTAssertTrue(ComicExporter.comicInfoXML(meta(number: 3)).contains("<Number>3</Number>"))
     }
 
+    func testComicInfoEscapesAmpersandWithCombiningMark() {
+        // "&" followed by a combining acute is one Character but two scalars; it must still be escaped.
+        let xml = ComicExporter.comicInfoXML(meta(title: "A &\u{301} B <\u{301}"))
+        // Byte search: ";" + U+0301 is one grapheme, so Character-based `contains` cannot see "&amp;".
+        let bytes = Data(xml.utf8)
+        XCTAssertNotNil(bytes.range(of: Data("&amp;".utf8)))
+        XCTAssertNil(bytes.range(of: Data("&\u{301}".utf8)), "no raw ampersand left")
+        XCTAssertTrue(xml.contains("<Title>A &amp;\u{301} B &lt;\u{301}</Title>"))
+    }
+
+    func testComicInfoStripsIllegalControlChars() {
+        let title = "A\u{0}B\u{8}C\u{B}D\u{C}E\u{E}F\u{1F}G\tH\nI\rJ"
+        let xml = ComicExporter.comicInfoXML(meta(title: title))
+        XCTAssertTrue(xml.contains("<Title>ABCDEFG\tH\nI\rJ</Title>"))
+        for c in [0x0, 0x8, 0xB, 0xC, 0xE, 0x1F] {
+            XCTAssertFalse(xml.unicodeScalars.contains { $0.value == UInt32(c) }, "U+\(String(c, radix: 16))")
+        }
+    }
+
     func testComicInfoKeepsUnicode() throws {
         let title = "Café – 夜"
         var z = ZipWriter()
