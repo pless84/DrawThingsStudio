@@ -113,11 +113,14 @@ Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
 - **Scenes | Comic switch** in the navigator header. Comic mode replaces the centre/right columns with `ComicLayoutView`: page thumbnails | WYSIWYG page editor | inspector
 - **Auto-layout** (`ComicLayoutViewModel.autoLayoutChapter`) places approved, unplaced scenes onto new pages (templates in `ComicLayoutTemplates.swift`, planner in `ComicAutoLayout.swift`); never deletes user pages; idempotent. Unapproved scenes stay in the tray
 - **Editing:** template picker, drag panels between slots (grip) or from the tray, drag to pan the crop, pinch/scroll/slider to zoom; balloons: drag to move, corner handle to resize, orange handle for the tail, double-click to edit text, kind picker in the inspector
-- **`userEdited` balloons** are never touched automatically: re-layout and scene dialogue/narration edits (`StoryStudioViewModel.onSceneChanged` → `sceneDidChange`) rebuild only unedited balloons; unapproving a scene removes its placement
+- **`userEdited` balloons** are never touched automatically: re-layout and scene dialogue/narration edits (`StoryStudioViewModel.onSceneChanged` → `sceneDidChange`) rebuild only unedited balloons; unapproving a scene (or deleting its approved variant) keeps its placement, crop and edited balloons and renders a grey placeholder; placements are removed only by the user or when the scene is deleted. Blank dialogue lines get no balloon
 - **Rendering:** one CoreGraphics renderer (`ComicPageRenderer`) draws the editor Canvas, thumbnails and exports, so the preview matches the output
 - **Export:** PDF (vector lettering) or CBZ (JPEG pages + `ComicInfo.xml`, in-app `ZipWriter`) for the chapter or whole project, rendered off the main actor; saved via `NSSavePanel`, last folder remembered as a security-scoped bookmark (`dts.comicExportFolderBookmark`)
 - **Project settings:** comic page size (US comic 6.625×10.25 in default, A4), export DPI (default 300), right-to-left reading (manga)
 - **Scene editor:** structured dialogue editor (speaker picker, text, speech/thought/shout); legacy free-text dialogue shows read-only with a "Convert" button that splits `Name: text` lines
+- **v1 scope notes:**
+  - Cut from v1: the import option "target panels per page" (the LLM chooses panel count; auto-layout packs pages) and the page-size option "match panels" (only US comic and A4)
+  - UI tests (`DrawThingsStudioUITests`) and the GUI end-to-end run (import → generate → approve → layout → export against a live Draw Things + LLM) are to be run locally; CI/agent runs cover unit tests and build-for-testing only
 
 ### Key Files
 | File | Purpose |
