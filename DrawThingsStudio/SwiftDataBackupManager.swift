@@ -650,11 +650,18 @@ struct ComicBalloonBackup: Codable {
     let tailY: Double
     let userEdited: Bool
     let sortOrder: Int
+    // Optional: absent in older backups.
+    let sourceRole: String?
+    let sourceText: String?
+    let sourceIndex: Int?
+    let sourceCount: Int?
 
     init(from b: ComicBalloon) {
         id = b.id; kindRaw = b.kindRaw; text = b.text; speakerName = b.speakerName
         x = b.x; y = b.y; width = b.width; height = b.height
         tailX = b.tailX; tailY = b.tailY; userEdited = b.userEdited; sortOrder = b.sortOrder
+        sourceRole = b.sourceRole; sourceText = b.sourceText
+        sourceIndex = b.sourceIndex; sourceCount = b.sourceCount
     }
 
     func toModel() -> ComicBalloon {
@@ -662,6 +669,8 @@ struct ComicBalloonBackup: Codable {
                              speakerName: speakerName, x: x, y: y, width: width, height: height,
                              tailX: tailX, tailY: tailY, userEdited: userEdited, sortOrder: sortOrder)
         b.id = id
+        b.sourceRole = sourceRole; b.sourceText = sourceText
+        b.sourceIndex = sourceIndex; b.sourceCount = sourceCount
         return b
     }
 }

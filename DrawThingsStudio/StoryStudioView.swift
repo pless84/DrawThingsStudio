@@ -33,10 +33,14 @@ struct StoryStudioView: View {
                 comicVM = comic
                 viewModel.onSceneChanged = { [weak comic] scene in comic?.sceneDidChange(scene) }
             }
+            comicVM?.selectedProject = viewModel.selectedProject
             comicVM?.chapter = viewModel.selectedChapter
         }
         .onChange(of: viewModel.selectedChapter?.id) { _, _ in
             comicVM?.chapter = viewModel.selectedChapter
+        }
+        .onChange(of: viewModel.selectedProject?.id) { _, _ in
+            comicVM?.selectedProject = viewModel.selectedProject
         }
         .sheet(isPresented: $viewModel.showingNewProjectSheet) {
             NewProjectSheet(viewModel: viewModel)

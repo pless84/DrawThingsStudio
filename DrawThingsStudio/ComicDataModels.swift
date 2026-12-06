@@ -126,6 +126,14 @@ class ComicBalloon {
     var tailY: Double = 0
     var userEdited: Bool = false
     var sortOrder: Int = 0
+    /// Where an auto-planned balloon came from, so user-edited balloons can be matched to their
+    /// source after scene edits: "narration" | "dialogue"; nil for user-added (and pre-fix) balloons.
+    var sourceRole: String? = nil
+    /// The source line's text when last matched (dialogue only).
+    var sourceText: String? = nil
+    /// The source line's dialogue ordinal and the dialogue line count when last matched.
+    var sourceIndex: Int? = nil
+    var sourceCount: Int? = nil
     var placement: ComicPanelPlacement?
 
     var kind: BalloonKind {

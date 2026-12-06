@@ -36,6 +36,10 @@ final class ComicBackupTests: XCTestCase {
                                    tailX: 0.3, tailY: 0.9, userEdited: true, sortOrder: 7)
         src.insert(balloon)
         balloon.placement = placement
+        balloon.sourceRole = "dialogue"
+        balloon.sourceText = "Original"
+        balloon.sourceIndex = 2
+        balloon.sourceCount = 3
         try src.save()
 
         let data = try JSONEncoder().encode(StoryProjectBackup(from: project))
@@ -69,6 +73,24 @@ final class ComicBackupTests: XCTestCase {
         XCTAssertEqual([b.x, b.y, b.width, b.height, b.tailX, b.tailY], [0.1, 0.2, 0.4, 0.25, 0.3, 0.9])
         XCTAssertTrue(b.userEdited)
         XCTAssertEqual(b.sortOrder, 7)
+        XCTAssertEqual(b.sourceRole, "dialogue")
+        XCTAssertEqual(b.sourceText, "Original")
+        XCTAssertEqual(b.sourceIndex, 2)
+        XCTAssertEqual(b.sourceCount, 3)
+    }
+
+    func testOldBalloonBackupWithoutSourceFieldsDecodes() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","kindRaw":"speech","text":"Hi","x":0,"y":0,"width":0.3,"height":0.2,
+         "tailX":0,"tailY":0,"userEdited":true,"sortOrder":1}
+        """
+        let decoded = try JSONDecoder().decode(ComicBalloonBackup.self, from: Data(json.utf8))
+        let b = decoded.toModel()
+        XCTAssertEqual(b.text, "Hi")
+        XCTAssertNil(b.sourceRole)
+        XCTAssertNil(b.sourceText)
+        XCTAssertNil(b.sourceIndex)
+        XCTAssertNil(b.sourceCount)
     }
 
     func testOldBackupWithoutComicFieldsDecodes() throws {

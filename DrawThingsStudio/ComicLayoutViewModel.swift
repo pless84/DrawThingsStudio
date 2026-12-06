@@ -54,6 +54,8 @@ final class ComicLayoutViewModel: ObservableObject {
             selectedBalloon = nil
         }
     }
+    /// The open project; used when no chapter is selected (project-scope export).
+    @Published var selectedProject: StoryProject?
     @Published var selectedPage: ComicPage?
     @Published var selectedPlacement: ComicPanelPlacement?
     @Published var selectedBalloon: ComicBalloon?
@@ -70,7 +72,7 @@ final class ComicLayoutViewModel: ObservableObject {
 
     // MARK: - Derived state
 
-    var project: StoryProject? { chapter?.project }
+    var project: StoryProject? { chapter?.project ?? selectedProject }
 
     /// Approved scenes of the chapter that are not on any page, in story order (the tray).
     var unplacedApprovedScenes: [StoryScene] {
@@ -82,6 +84,11 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Scenes of the chapter that are not approved yet (shown greyed out in the tray).
     var unapprovedScenes: [StoryScene] {
         chapter?.sortedScenes.filter { !$0.isApproved } ?? []
+    }
+
+    /// A placement of the current chapter that still exists (not deleted), by id.
+    func livePlacement(id: UUID) -> ComicPanelPlacement? {
+        chapter?.pages.flatMap(\.placements).first { $0.id == id && !$0.isDeleted && $0.modelContext != nil }
     }
 
     func scene(id: UUID) -> StoryScene? {
@@ -322,7 +329,8 @@ final class ComicLayoutViewModel: ObservableObject {
         } else {
             for p in placements { deletePlacement(p) }
         }
-        for v in scene.variants { forgetImage(v.id) }
+        // Decoded images stay cached (keyed by variant id); only retry variants that failed to load.
+        for v in scene.variants { missingImages.remove(v.id) }
         objectWillChange.send()
     }
 
@@ -371,11 +379,6 @@ final class ComicLayoutViewModel: ObservableObject {
         return image
     }
 
-    private func forgetImage(_ variantId: UUID) {
-        imageCache[variantId] = nil
-        missingImages.remove(variantId)
-    }
-
     private func imageAspect(for scene: StoryScene, pageAspect: Double) -> Double {
         if let image = image(for: scene), image.height > 0 {
             return Double(image.width) / Double(image.height)
@@ -384,6 +387,14 @@ final class ComicLayoutViewModel: ObservableObject {
     }
 
     // MARK: - Export
+
+    /// Export is possible when the scope has at least one page.
+    func canExport(scope: ExportScope) -> Bool {
+        switch scope {
+        case .chapter: return !(chapter?.pages.isEmpty ?? true)
+        case .project: return project?.chapters.contains { !$0.pages.isEmpty } ?? false
+        }
+    }
 
     /// Pages for the scope: the current chapter, or every chapter of the project in order.
     func exportPages(scope: ExportScope) -> [RenderablePage] {
@@ -511,25 +522,98 @@ final class ComicLayoutViewModel: ObservableObject {
         p.slotIndex = slot
     }
 
-    /// Replaces non-user-edited balloons with freshly planned ones. A user-edited balloon keeps
-    /// its planned index (`sortOrder`), so its planned counterpart is not recreated.
+    static let narrationRole = "narration"
+    static let dialogueRole = "dialogue"
+
+    /// Replaces non-user-edited balloons with freshly planned ones and matches user-edited balloons
+    /// to their source so the source is not planned again.
+    ///
+    /// Each planned balloon records its source: role ("narration" | "dialogue"), and for dialogue
+    /// the line's text, ordinal and the line count. A user-edited balloon claims one planned item:
+    /// 1. narration role -> the narration caption, if narration is non-empty;
+    /// 2. dialogue role -> an unclaimed line with the same text (nearest ordinal wins), so
+    ///    inserting/removing lines or adding/clearing narration does not shift the match;
+    /// 3. else the line at the same ordinal, only if the line count is unchanged (the scene line's
+    ///    text was edited in place);
+    /// 4. pre-fix balloons without source info (sortOrder < 1000) -> the flat planned index.
+    /// Matched edited balloons take the item's draw order and refresh their source info. Unmatched
+    /// ones (source deleted) are kept untouched (user edits are never removed automatically) and
+    /// drawn after the planned balloons. User-added balloons (sortOrder >= 1000) never match.
     private func rebuildBalloons(_ placement: ComicPanelPlacement, scene: StoryScene) {
-        let planned = ComicAutoLayout.planBalloons(narration: scene.narratorText,
-                                                   dialogue: scene.dialogueLines,
+        let narration = scene.narratorText ?? ""
+        let dialogue = scene.dialogueLines
+        let planned = ComicAutoLayout.planBalloons(narration: scene.narratorText, dialogue: dialogue,
                                                    rtl: rtl(placement.page?.chapter ?? chapter))
+        let offset = narration.isEmpty ? 0 : 1      // planned index of dialogue ordinal 0
+
         let stale = placement.balloons.filter { !$0.userEdited }
         if let b = selectedBalloon, stale.contains(where: { $0.id == b.id }) { selectedBalloon = nil }
         placement.balloons.removeAll { !$0.userEdited }
         stale.forEach { context.delete($0) }
-        let keptOrders = Set(placement.balloons.map(\.sortOrder))
-        for (i, pb) in planned.enumerated() where !keptOrders.contains(i) {
+
+        let edited = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        var claimed: [Int: ComicBalloon] = [:]       // planned index -> edited balloon
+        var matched = Set<UUID>()
+        func claim(_ index: Int, _ b: ComicBalloon) {
+            claimed[index] = b
+            matched.insert(b.id)
+        }
+
+        for b in edited where b.sourceRole == Self.narrationRole {
+            if offset == 1, claimed[0] == nil { claim(0, b) }
+        }
+        for b in edited where b.sourceRole == Self.dialogueRole {
+            guard let source = b.sourceText else { continue }
+            let target = b.sourceIndex ?? 0
+            let candidate = dialogue.indices
+                .filter { dialogue[$0].text == source && claimed[$0 + offset] == nil }
+                .min { abs($0 - target) < abs($1 - target) }
+            if let k = candidate { claim(k + offset, b) }
+        }
+        for b in edited where b.sourceRole == Self.dialogueRole && !matched.contains(b.id) {
+            guard let k = b.sourceIndex, b.sourceCount == dialogue.count, dialogue.indices.contains(k),
+                  claimed[k + offset] == nil else { continue }
+            claim(k + offset, b)
+        }
+        for b in edited where b.sourceRole == nil && b.sortOrder < 1000 && !matched.contains(b.id) {
+            if b.sortOrder >= 0, b.sortOrder < planned.count, claimed[b.sortOrder] == nil { claim(b.sortOrder, b) }
+        }
+
+        func stampSource(_ b: ComicBalloon, plannedIndex i: Int) {
+            if i < offset {
+                b.sourceRole = Self.narrationRole
+                b.sourceText = nil; b.sourceIndex = nil; b.sourceCount = nil
+            } else {
+                b.sourceRole = Self.dialogueRole
+                b.sourceText = dialogue[i - offset].text
+                b.sourceIndex = i - offset
+                b.sourceCount = dialogue.count
+            }
+        }
+
+        for (i, pb) in planned.enumerated() {
+            if let b = claimed[i] {
+                b.sortOrder = i
+                stampSource(b, plannedIndex: i)
+                continue
+            }
             let b = ComicBalloon(kind: pb.kind, text: pb.text, speakerName: pb.speakerName,
                                  x: Double(pb.frame.minX), y: Double(pb.frame.minY),
                                  width: Double(pb.frame.width), height: Double(pb.frame.height),
                                  tailX: Double(pb.tail.x), tailY: Double(pb.tail.y),
                                  userEdited: false, sortOrder: i)
+            stampSource(b, plannedIndex: i)
             context.insert(b)
             attach(b, to: placement)
+        }
+
+        // Orphans: drawn after the planned balloons; ordinal fallback disabled (text match only).
+        var next = planned.count
+        for b in edited where !matched.contains(b.id) && b.sortOrder < 1000 {
+            b.sortOrder = next
+            next += 1
+            b.sourceIndex = nil
+            b.sourceCount = nil
         }
     }
 

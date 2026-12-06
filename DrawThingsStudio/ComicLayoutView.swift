@@ -144,7 +144,7 @@ struct ComicLayoutView: View {
                     Label("Export PDF", systemImage: "doc.richtext")
                 }
                 .buttonStyle(NeumorphicButtonStyle())
-                .disabled(vm.isExporting || vm.chapter == nil)
+                .disabled(vm.isExporting || !vm.canExport(scope: scope))
                 .accessibilityIdentifier("comic.exportPDF")
 
                 Button {
@@ -153,7 +153,7 @@ struct ComicLayoutView: View {
                     Label("Export CBZ", systemImage: "books.vertical")
                 }
                 .buttonStyle(NeumorphicButtonStyle())
-                .disabled(vm.isExporting || vm.chapter == nil)
+                .disabled(vm.isExporting || !vm.canExport(scope: scope))
                 .accessibilityIdentifier("comic.exportCBZ")
             }
 

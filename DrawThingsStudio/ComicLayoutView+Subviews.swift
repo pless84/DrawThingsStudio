@@ -42,24 +42,28 @@ private extension CGRect {
 /// gesture on macOS 14). Held in @State so it survives view updates.
 @MainActor
 final class ComicScrollZoomMonitor {
-    var hovered: ComicPanelPlacement?
+    /// Id (not the model) of the hovered placement, so a deleted placement is never written to;
+    /// the handler resolves it to a live placement or declines the event.
+    var hoveredId: UUID?
     private var monitor: Any?
 
-    func start(_ handler: @escaping (ComicPanelPlacement, CGFloat) -> Void) {
+    /// `handler` returns true when it consumed the scroll.
+    func start(_ handler: @escaping (UUID, CGFloat) -> Bool) {
         stop()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, let placement = self.hovered else { return event }
+            guard let self, let id = self.hoveredId else { return event }
             let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 8
             guard dy != 0 else { return event }
-            handler(placement, dy)
-            return nil
+            if handler(id, dy) { return nil }
+            self.hoveredId = nil
+            return event
         }
     }
 
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        hovered = nil
+        hoveredId = nil
     }
 }
 
@@ -113,8 +117,10 @@ struct ComicPageEditorView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .onAppear {
-            scrollZoom.start { [vm] placement, dy in
+            scrollZoom.start { [vm] id, dy in
+                guard let placement = vm.livePlacement(id: id) else { return false }
                 vm.updateCrop(placement, zoom: placement.cropZoom * (1 + Double(dy) * 0.01))
+                return true
             }
         }
         .onDisappear { scrollZoom.stop() }
@@ -178,8 +184,8 @@ struct ComicPageEditorView: View {
         )
         .onContinuousHover { phase in
             switch phase {
-            case .active: scrollZoom.hovered = placement
-            case .ended: if scrollZoom.hovered?.id == placement?.id { scrollZoom.hovered = nil }
+            case .active: scrollZoom.hoveredId = placement?.id
+            case .ended: if scrollZoom.hoveredId == placement?.id { scrollZoom.hoveredId = nil }
             }
         }
         .dropDestination(for: String.self) { items, _ in

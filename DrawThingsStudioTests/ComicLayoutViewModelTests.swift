@@ -178,6 +178,122 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(placement.balloons.first { $0.text == "New B" }?.kind, .shout)
     }
 
+    /// Balloon of the placement whose current text is `text`.
+    private func balloon(_ placement: ComicPanelPlacement, text: String) throws -> ComicBalloon {
+        try XCTUnwrap(placement.balloons.first { $0.text == text })
+    }
+
+    private func line(_ speaker: String, _ text: String) -> DialogueLine {
+        DialogueLine(speakerCharacterId: nil, speakerName: speaker, text: text, kind: .speech)
+    }
+
+    func testNarrationAddedAfterEditDoesNotDuplicateOrDrop() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try balloon(placement, text: "Hello there")
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "Mine")
+
+        scenes[0].narratorText = "Later that day"
+        vm.sceneDidChange(scenes[0])
+
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Later that day", "Mine"])
+        XCTAssertTrue(placement.balloons.contains { $0.id == edited.id })
+
+        // And back: clearing narration removes only the caption.
+        scenes[0].narratorText = nil
+        vm.sceneDidChange(scenes[0])
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Mine"])
+    }
+
+    func testDialogueInsertedBeforeEditedLineKeepsBoth() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try balloon(placement, text: "General Kenobi")
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "Mine")
+
+        scenes[0].dialogueLines = [line("Cy", "Wait!")] + scenes[0].dialogueLines
+        vm.sceneDidChange(scenes[0])
+
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["Hello there", "Mine", "Wait!"])
+        XCTAssertTrue(placement.balloons.contains { $0.id == edited.id })
+        // Draw order follows the new line order; the edited balloon sits at its line's slot.
+        let ordered = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }.map(\.text)
+        XCTAssertEqual(ordered, ["Wait!", "Hello there", "Mine"])
+    }
+
+    /// A user-edited balloon whose source line was deleted is kept (user edits are never touched
+    /// automatically); every remaining line still gets exactly one balloon.
+    func testRemovingEditedLinesSourceKeepsUserBalloon() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try balloon(placement, text: "Hello there")
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "Mine")
+
+        scenes[0].dialogueLines = [line("Ben", "General Kenobi")]
+        vm.sceneDidChange(scenes[0])
+
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Mine"])
+        XCTAssertTrue(placement.balloons.contains { $0.id == edited.id })
+    }
+
+    func testEditingTextOfEditedLinesSourceInPlaceDoesNotDuplicate() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try balloon(placement, text: "Hello there")
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "Mine")
+
+        // Typing into the scene's line one keystroke at a time.
+        for text in ["Hello there!", "Hello there!!"] {
+            var lines = scenes[0].dialogueLines
+            lines[0].text = text
+            scenes[0].dialogueLines = lines
+            vm.sceneDidChange(scenes[0])
+        }
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Meanwhile…", "Mine"])
+    }
+
+    func testSceneContentChangeIsDebounced() async throws {
+        let (_, _, scenes) = makeChapter(count: 1, approved: [0])
+        let studio = StoryStudioViewModel()
+        var count = 0
+        studio.onSceneChanged = { _ in count += 1 }
+        for _ in 0..<5 { studio.scheduleSceneContentChanged(scenes[0]) }
+        XCTAssertEqual(count, 0)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(count, 1)
+    }
+
+    func testProjectScopeExportWithoutSelectedChapter() throws {
+        let (project, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        vm.chapter = nil
+        vm.selectedProject = project
+        XCTAssertFalse(vm.canExport(scope: .chapter))
+        XCTAssertTrue(vm.canExport(scope: .project))
+        XCTAssertEqual(vm.exportPages(scope: .project).count, chapter.pages.count)
+        XCTAssertEqual(vm.defaultFileName(format: .cbz, scope: .project), "Proj.cbz")
+    }
+
+    func testLivePlacementIsNilAfterRemoval() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let id = placement.id
+        XCTAssertNotNil(vm.livePlacement(id: id))
+        vm.removePlacement(placement)
+        XCTAssertNil(vm.livePlacement(id: id))
+    }
+
     func testUnapproveRemovesPlacement() {
         let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1])
         let vm = makeVM(chapter)

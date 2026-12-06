@@ -61,6 +61,7 @@ final class StoryStudioViewModel: ObservableObject {
     /// so the Comic tab can rebuild balloons or drop the scene's placement. Kept as a closure to
     /// avoid coupling this view model to `ComicLayoutViewModel`.
     var onSceneChanged: ((StoryScene) -> Void)?
+    private var pendingSceneChange: (scene: StoryScene, task: Task<Void, Never>)?
 
     // MARK: - Setup
 
@@ -603,9 +604,25 @@ final class StoryStudioViewModel: ObservableObject {
         onSceneChanged?(scene)
     }
 
-    /// Called by the scene editor after dialogue or narration edits.
+    /// Notifies `onSceneChanged` immediately.
     func sceneContentChanged(_ scene: StoryScene) {
         onSceneChanged?(scene)
+    }
+
+    /// Debounced (300 ms) notification for per-keystroke scene edits. A pending change for a
+    /// different scene is flushed first so it is not lost.
+    func scheduleSceneContentChanged(_ scene: StoryScene) {
+        if let pending = pendingSceneChange {
+            pending.task.cancel()
+            if pending.scene.id != scene.id { onSceneChanged?(pending.scene) }
+        }
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSceneChange = nil
+            self.onSceneChanged?(scene)
+        }
+        pendingSceneChange = (scene, task)
     }
 
     // MARK: - Reference Image Handling

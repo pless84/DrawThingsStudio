@@ -65,8 +65,8 @@ struct SceneEditorView: View {
         .onChange(of: scene.cameraAngle) { _, _ in viewModel.updateAssembledPrompt() }
         .onChange(of: scene.mood) { _, _ in viewModel.updateAssembledPrompt() }
         .onChange(of: scene.composition) { _, _ in viewModel.updateAssembledPrompt() }
-        .onChange(of: scene.dialogueLinesJSON) { _, _ in viewModel.sceneContentChanged(scene) }
-        .onChange(of: scene.narratorText) { _, _ in viewModel.sceneContentChanged(scene) }
+        .onChange(of: scene.dialogueLinesJSON) { _, _ in viewModel.scheduleSceneContentChanged(scene) }
+        .onChange(of: scene.narratorText) { _, _ in viewModel.scheduleSceneContentChanged(scene) }
     }
 
     // MARK: - Scene Header
