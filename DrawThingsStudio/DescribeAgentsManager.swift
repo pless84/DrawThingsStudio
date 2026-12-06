@@ -204,7 +204,7 @@ final class DescribeAgentsManager: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
             let data = try encoder.encode(toSave)
-            try data.write(to: agentsFilePath)
+            try data.write(to: agentsFilePath, options: .atomic)
         } catch {
             logger.error("Failed to save describe agents: \(error.localizedDescription)")
         }
@@ -277,7 +277,7 @@ final class DescribeAgentsManager: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(allAgents) {
-            try? data.write(to: agentsFilePath)
+            try? data.write(to: agentsFilePath, options: .atomic)
             loadAgents()
         }
     }

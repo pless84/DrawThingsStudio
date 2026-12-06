@@ -100,21 +100,21 @@ final class SwiftDataBackupManager {
         if !presets.isEmpty {
             let backupPresets = presets.map { StudioConfigPreset(from: $0) }
             if let data = try? encoder.encode(backupPresets) {
-                try? data.write(to: presetsURL)
+                try? data.write(to: presetsURL, options: .atomic)
             }
         }
 
         if !workflows.isEmpty {
             let backupWorkflows = workflows.map { WorkflowBackup(from: $0) }
             if let data = try? encoder.encode(backupWorkflows) {
-                try? data.write(to: workflowsURL)
+                try? data.write(to: workflowsURL, options: .atomic)
             }
         }
 
         if !pipelines.isEmpty {
             let backupPipelines = pipelines.map { PipelineBackup(from: $0) }
             if let data = try? encoder.encode(backupPipelines) {
-                try? data.write(to: pipelinesURL)
+                try? data.write(to: pipelinesURL, options: .atomic)
             }
         }
 
@@ -211,7 +211,7 @@ final class SwiftDataBackupManager {
         encoder.dateEncodingStrategy = .iso8601
         let backups = projects.map { StoryProjectBackup(from: $0) }
         if let data = try? encoder.encode(backups) {
-            try? data.write(to: storyProjectsURL)
+            try? data.write(to: storyProjectsURL, options: .atomic)
             logger.info("Story backup written: \(backups.count) projects")
         }
     }

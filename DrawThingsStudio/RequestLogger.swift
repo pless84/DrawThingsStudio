@@ -108,7 +108,7 @@ final class RequestLogger {
                 handle.write(data)
                 try? handle.close()
             } else {
-                try? data.write(to: url)
+                try? data.write(to: url, options: .atomic)
             }
         }
     }

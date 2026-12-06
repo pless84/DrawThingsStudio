@@ -486,9 +486,9 @@ final class DTProjectBrowserViewModel: ObservableObject {
                 let rep = scaledBitmapRep(rawRep, by: scaleFactor)
                 if url.pathExtension.lowercased() == "jpg" || url.pathExtension.lowercased() == "jpeg",
                    let data = rep.representation(using: .jpeg, properties: [.compressionFactor: NSNumber(value: 0.95)]) {
-                    try? data.write(to: url)
+                    try? data.write(to: url, options: .atomic)
                 } else if let data = rep.representation(using: .png, properties: [:]) {
-                    try? data.write(to: url)
+                    try? data.write(to: url, options: .atomic)
                 }
             }
         }
@@ -531,7 +531,7 @@ final class DTProjectBrowserViewModel: ObservableObject {
                         name = "generation_\(entry.id).jpg"
                         data = rep.representation(using: .jpeg, properties: [.compressionFactor: NSNumber(value: 0.95)])
                     }
-                    if let data { try? data.write(to: folder.appendingPathComponent(name)) }
+                    if let data { try? data.write(to: folder.appendingPathComponent(name), options: .atomic) }
                 }
                 await MainActor.run {
                     NSWorkspace.shared.activateFileViewerSelecting([folder])

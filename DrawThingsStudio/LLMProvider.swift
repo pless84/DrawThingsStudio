@@ -282,7 +282,7 @@ final class PromptStyleManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(stylesToSave)
-            try data.write(to: stylesFilePath)
+            try data.write(to: stylesFilePath, options: .atomic)
         } catch {
             logger.error("Failed to save styles: \(error.localizedDescription)")
         }
@@ -304,7 +304,7 @@ final class PromptStyleManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(allStyles)
-            try data.write(to: stylesFilePath)
+            try data.write(to: stylesFilePath, options: .atomic)
             loadStyles()
         } catch {
             logger.error("Failed to create styles file: \(error.localizedDescription)")
