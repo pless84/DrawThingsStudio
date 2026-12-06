@@ -37,13 +37,13 @@ final class ComicPageRendererTests: XCTestCase {
 
     // MARK: - Tests
 
-    func testRendersNonBlankPage() {
+    func testRendersNonBlankPage() throws {
         let red = solidImage(width: 100, height: 100, r: 1, g: 0, b: 0)
         // Slot deliberately off-centre vertically so a missing/double flip would be caught.
         let panel = RenderablePanel(slot: CGRect(x: 50, y: 40, width: 100, height: 100), image: red,
                                     cropZoom: 1, cropOffset: .zero, balloons: [])
         let page = RenderablePage(pageSize: CGSize(width: 200, height: 300), panels: [panel])
-        let img = ComicPageRenderer.renderImage(page, scale: 1)
+        let img = try XCTUnwrap(ComicPageRenderer.renderImage(page, scale: 1))
         XCTAssertEqual(img.width, 200)
         XCTAssertEqual(img.height, 300)
 
@@ -62,11 +62,11 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertGreaterThan(mirrored.g, 0.98)
     }
 
-    func testMissingImageRendersPlaceholder() {
+    func testMissingImageRendersPlaceholder() throws {
         let panel = RenderablePanel(slot: CGRect(x: 20, y: 20, width: 160, height: 160), image: nil,
                                     cropZoom: 1, cropOffset: .zero, balloons: [])
         let page = RenderablePage(pageSize: CGSize(width: 200, height: 300), panels: [panel])
-        let img = ComicPageRenderer.renderImage(page, scale: 1)
+        let img = try XCTUnwrap(ComicPageRenderer.renderImage(page, scale: 1))
         // Sample just off the exact centre so the "Missing image" label glyphs are avoided.
         let c = pixel(img, x: 100, y: 50)
         XCTAssertEqual(c.r, 0.85, accuracy: 0.03)
@@ -105,15 +105,15 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(size.height, 738, accuracy: 0.001)
     }
 
-    func testBalloonDrawsWhiteOverImage() {
+    func testBalloonDrawsWhiteOverImage() throws {
         let red = solidImage(width: 100, height: 100, r: 1, g: 0, b: 0)
         let balloon = RenderableBalloon(kind: .speech, text: "",
                                         frame: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
                                         tail: CGPoint(x: 0.9, y: 0.95))
         let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 200, height: 200), image: red,
                                     cropZoom: 1, cropOffset: .zero, balloons: [balloon])
-        let img = ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 200, height: 200),
-                                                               panels: [panel]), scale: 2)
+        let img = try XCTUnwrap(ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 200, height: 200),
+                                                                              panels: [panel]), scale: 2))
         XCTAssertEqual(img.width, 400)
         let centre = pixel(img, x: 200, y: 200)
         XCTAssertGreaterThan(centre.g, 0.98)     // white balloon fill
@@ -136,11 +136,105 @@ final class ComicPageRendererTests: XCTestCase {
             let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 100, height: 100), image: image,
                                         cropZoom: 1, cropOffset: CGPoint(x: offsetX, y: 0), balloons: [])
             return ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 100, height: 100),
-                                                                panels: [panel]), scale: 1)
+                                                                panels: [panel]), scale: 1)!
         }
         // +1: image's left edge meets slot's left edge → slot shows the red half.
         XCTAssertGreaterThan(pixel(render(offsetX: 1), x: 50, y: 50).r, 0.9)
         // −1: image's right edge meets slot's right edge → slot shows the blue half.
         XCTAssertGreaterThan(pixel(render(offsetX: -1), x: 50, y: 50).b, 0.9)
+    }
+
+    func testRenderImageFailsSoftly() {
+        let page = RenderablePage(pageSize: CGSize(width: 100, height: 100), panels: [])
+        XCTAssertNil(ComicPageRenderer.renderImage(page, scale: 0))
+        XCTAssertNil(ComicPageRenderer.renderImage(page, scale: -1))
+        XCTAssertNil(ComicPageRenderer.renderImage(page, scale: .nan))
+        XCTAssertNil(ComicPageRenderer.renderImage(page, scale: .infinity))
+        XCTAssertNil(ComicPageRenderer.renderImage(RenderablePage(pageSize: .zero, panels: []), scale: 1))
+        XCTAssertNotNil(ComicPageRenderer.renderImage(page, scale: 1))
+    }
+
+    func testRendersOffMainThread() async throws {
+        let page = Self.uprightTestPage()
+        let image = await Task.detached { ComicPageRenderer.renderImage(page, scale: 1) }.value
+        XCTAssertNotNil(image)
+    }
+
+    // MARK: - Orientation (bitmap and PDF must agree: WYSIWYG)
+
+    /// 100×100 page, one panel with a white image, a caption over its centre containing "T".
+    /// Caption frame in page points: (20, 20, 60, 60). Captions letter in the regular weight.
+    private static func uprightTestPage() -> RenderablePage {
+        let ctx = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let balloon = RenderableBalloon(kind: .caption, text: "T",
+                                        frame: CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
+                                        tail: CGPoint(x: 0.5, y: 0.5))
+        let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 100, height: 100), image: ctx.makeImage()!,
+                                    cropZoom: 1, cropOffset: .zero, balloons: [balloon])
+        return RenderablePage(pageSize: CGSize(width: 100, height: 100), panels: [panel])
+    }
+
+    /// Dark-pixel counts in the top and bottom halves of the caption's interior (page points
+    /// 25…75 on both axes, clear of the caption stroke), for an image rendered at `scale`.
+    /// Uses the same top-left-origin owned-buffer convention as `pixel(_:x:y:)`.
+    private func inkTopBottom(_ image: CGImage, scale: Int) -> (top: Int, bottom: Int) {
+        let w = image.width, h = image.height
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        data.withUnsafeMutableBytes { buf in
+            let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        var top = 0, bottom = 0
+        for y in (25 * scale)..<(75 * scale) {
+            for x in (25 * scale)..<(75 * scale) {
+                let i = (y * w + x) * 4
+                guard Int(data[i]) + Int(data[i + 1]) + Int(data[i + 2]) < 3 * 100 else { continue }
+                if y < 50 * scale { top += 1 } else { bottom += 1 }
+            }
+        }
+        return (top, bottom)
+    }
+
+    func testTextIsUprightInBitmap() throws {
+        let img = try XCTUnwrap(ComicPageRenderer.renderImage(Self.uprightTestPage(), scale: 4))
+        let ink = inkTopBottom(img, scale: 4)
+        XCTAssertGreaterThan(ink.top + ink.bottom, 50, "the T should have been drawn")
+        XCTAssertGreaterThan(ink.top, ink.bottom, "upright T has its bar (more ink) in the top half")
+    }
+
+    func testPDFMatchesBitmapOrientation() throws {
+        let page = Self.uprightTestPage()
+        let pdfData = NSMutableData()
+        var mediaBox = CGRect(origin: .zero, size: page.pageSize)
+        let consumer = try XCTUnwrap(CGDataConsumer(data: pdfData as CFMutableData))
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &mediaBox, nil))
+        pdf.beginPDFPage(nil)
+        ComicPageRenderer.draw(page, in: pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        let provider = try XCTUnwrap(CGDataProvider(data: pdfData as CFData))
+        let doc = try XCTUnwrap(CGPDFDocument(provider))
+        let pdfPage = try XCTUnwrap(doc.page(at: 1))
+        let scale = 4
+        let raster = try XCTUnwrap(CGContext(data: nil, width: 100 * scale, height: 100 * scale,
+                                             bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        raster.setFillColor(CGColor(gray: 1, alpha: 1))
+        raster.fill(CGRect(x: 0, y: 0, width: 100 * scale, height: 100 * scale))
+        raster.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+        raster.drawPDFPage(pdfPage)
+        let img = try XCTUnwrap(raster.makeImage())
+
+        let ink = inkTopBottom(img, scale: scale)
+        XCTAssertGreaterThan(ink.top + ink.bottom, 50, "the T should have been drawn")
+        XCTAssertGreaterThan(ink.top, ink.bottom, "PDF T must be upright, like the bitmap")
     }
 }

@@ -6,14 +6,18 @@
 //  (speech balloons, thought clouds, shout bursts, caption boxes). Used by both the on-screen
 //  preview and PDF/CBZ export so what you see is what you export.
 //
+//  Everything here is `nonisolated` (the target defaults to MainActor isolation) so export can
+//  render pages off the main thread. Only `pageSize(for: StoryProject)` touches SwiftData and
+//  stays on the MainActor. Fonts are CTFonts (thread-safe), not NSFonts.
+//
 
-import AppKit
 import CoreGraphics
 import CoreText
+import Foundation
 
 /// A panel ready to draw. `slot` is in page points, top-left-origin page coordinates
 /// (margins/gutters already applied — see `ComicTemplates.pageRects`).
-struct RenderablePanel {
+nonisolated struct RenderablePanel: Sendable {
     let slot: CGRect
     let image: CGImage?
     /// ≥ 1 (values below 1 are treated as 1).
@@ -25,55 +29,61 @@ struct RenderablePanel {
 }
 
 /// A balloon. `frame` and `tail` are normalized 0…1 within the panel, top-left origin.
-struct RenderableBalloon {
+nonisolated struct RenderableBalloon: Sendable {
     let kind: BalloonKind
     let text: String
     let frame: CGRect
     let tail: CGPoint
 }
 
-struct RenderablePage {
+nonisolated struct RenderablePage: Sendable {
     /// Page size in points.
     let pageSize: CGSize
     let panels: [RenderablePanel]
 }
 
-enum ComicPageRenderer {
+nonisolated enum ComicPageRenderer {
 
     // MARK: - Constants
 
     static let panelBorderWidth: CGFloat = 1.5
     static let balloonStrokeWidth: CGFloat = 1.2
     static let maxBalloonHeightFraction: CGFloat = 0.6
-    static let captionFill = CGColor(srgbRed: 1.0, green: 0.97, blue: 0.8, alpha: 1)
+    static let maxFontSize: CGFloat = 14
+    static let minFontSize: CGFloat = 7
     static let placeholderGray: CGFloat = 0.85
+    static var captionFill: CGColor { CGColor(srgbRed: 1.0, green: 0.97, blue: 0.8, alpha: 1) }
 
     // MARK: - Page size
 
     /// Page size in points (inches × 72). Derived from `PanelSizing.pageInches` (ruling R1).
+    @MainActor
     static func pageSize(for project: StoryProject) -> CGSize {
-        let inches = PanelSizing.pageInches(for: project)
-        return CGSize(width: inches.width * 72, height: inches.height * 72)
+        pageSize(inches: PanelSizing.pageInches(for: project))
+    }
+
+    static func pageSize(inches: CGSize) -> CGSize {
+        CGSize(width: inches.width * 72, height: inches.height * 72)
     }
 
     // MARK: - Rendering
 
     /// Renders into a new sRGB RGBA8 bitmap of `pageSize × scale` pixels.
-    static func renderImage(_ page: RenderablePage, scale: CGFloat) -> CGImage {
-        let width = max(1, Int((page.pageSize.width * scale).rounded(.up)))
-        let height = max(1, Int((page.pageSize.height * scale).rounded(.up)))
+    /// Returns nil for a non-finite or non-positive scale/page size, or if CoreGraphics fails.
+    static func renderImage(_ page: RenderablePage, scale: CGFloat) -> CGImage? {
+        let pw = page.pageSize.width * scale, ph = page.pageSize.height * scale
+        guard scale.isFinite, scale > 0, pw.isFinite, ph.isFinite, pw > 0, ph > 0,
+              pw < CGFloat(Int32.max), ph < CGFloat(Int32.max),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let width = max(1, Int(pw.rounded(.up)))
+        let height = max(1, Int(ph.rounded(.up)))
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            preconditionFailure("ComicPageRenderer: could not create \(width)×\(height) bitmap context")
-        }
+                                  bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.scaleBy(x: scale, y: scale)
         draw(page, in: ctx)
-        guard let image = ctx.makeImage() else {
-            preconditionFailure("ComicPageRenderer: could not make image from bitmap context")
-        }
-        return image
+        return ctx.makeImage()
     }
 
     /// Draws the page. `ctx` is sized `page.pageSize` in points with CG's bottom-left origin
@@ -110,7 +120,7 @@ enum ComicPageRenderer {
         guard let image = panel.image, image.width > 0, image.height > 0 else {
             ctx.setFillColor(CGColor(gray: placeholderGray, alpha: 1))
             ctx.fill(slot)
-            drawText("Missing image", in: slot, font: NSFont.systemFont(ofSize: 10),
+            drawText("Missing image", in: slot, font: systemFont(size: 10, bold: false),
                      color: CGColor(gray: 0.5, alpha: 1), in: ctx)
             return
         }
@@ -141,7 +151,21 @@ enum ComicPageRenderer {
 
     // MARK: - Balloons
 
+    private static func isBold(_ kind: BalloonKind) -> Bool {
+        if case .shout = kind { return true }
+        return false
+    }
+
+    private static func isCaption(_ kind: BalloonKind) -> Bool {
+        if case .caption = kind { return true }
+        return false
+    }
+
     /// Normalized frame actually used for drawing: fitted for text, then clamped inside the panel.
+    ///
+    /// Note: `balloonFrameFitting` measures the text at the frame's *input* width; the width is
+    /// clamped to ≤ 1 (and the frame shifted) only afterwards. An input wider than the panel is
+    /// therefore measured wider than it is drawn, and its text may need the minimum font / clip.
     static func layoutFrame(_ b: RenderableBalloon, panelSize: CGSize) -> CGRect {
         var f = balloonFrameFitting(b, panelSize: panelSize)
         f.size.width = min(max(f.width, 0.01), 1)
@@ -154,26 +178,33 @@ enum ComicPageRenderer {
 
     /// Grows the balloon's height (width unchanged, top edge fixed) when the text does not fit
     /// even at the minimum font size, up to `maxBalloonHeightFraction` of the panel height.
-    /// Returns a normalized frame; returns `b.frame` unchanged when the text already fits.
+    /// Returns a normalized frame; returns `b.frame` unchanged when the text already fits or the
+    /// frame is already at least the maximum height. Uses a binary search for the smallest
+    /// height that fits (to within ~0.25 pt); returns the maximum when even that does not fit.
     static func balloonFrameFitting(_ b: RenderableBalloon, panelSize: CGSize) -> CGRect {
         let text = b.text.uppercased()
-        let bold = b.kind == .shout
+        let bold = isBold(b.kind)
         func fits(_ h: CGFloat) -> Bool {
             let size = textRect(for: b.kind, in: CGRect(x: 0, y: 0, width: b.frame.width * panelSize.width,
                                                         height: h * panelSize.height)).size
             return textFits(text, fontSize: minFontSize, bold: bold, in: size)
         }
-        guard !text.isEmpty, panelSize.height > 0, !fits(b.frame.height) else { return b.frame }
-        guard b.frame.height < maxBalloonHeightFraction else { return b.frame }
+        guard !text.isEmpty, panelSize.height > 0, panelSize.width > 0,
+              b.frame.height < maxBalloonHeightFraction, !fits(b.frame.height) else { return b.frame }
 
-        var h = b.frame.height
-        let step = max(0.005, 1 / panelSize.height)   // ≈ 1pt or 0.5 % of the panel
-        while h < maxBalloonHeightFraction {
-            h = min(maxBalloonHeightFraction, h + step)
-            if fits(h) { break }
-        }
         var f = b.frame
-        f.size.height = h
+        guard fits(maxBalloonHeightFraction) else {
+            f.size.height = maxBalloonHeightFraction
+            return f
+        }
+        var lo = b.frame.height                // does not fit
+        var hi = maxBalloonHeightFraction      // fits
+        let tolerance = 0.25 / panelSize.height
+        while hi - lo > tolerance {
+            let mid = (lo + hi) / 2
+            if fits(mid) { hi = mid } else { lo = mid }
+        }
+        f.size.height = hi
         return f
     }
 
@@ -181,8 +212,9 @@ enum ComicPageRenderer {
         let n = layoutFrame(b, panelSize: slot.size)
         let frame = CGRect(x: slot.minX + n.minX * slot.width, y: slot.minY + n.minY * slot.height,
                            width: n.width * slot.width, height: n.height * slot.height)
-        let tailPoint = CGPoint(x: slot.minX + b.tail.x * slot.width, y: slot.minY + b.tail.y * slot.height)
-        let drawTail = !n.contains(b.tail)
+        let tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
+        let tailPoint = CGPoint(x: slot.minX + tail.x * slot.width, y: slot.minY + tail.y * slot.height)
+        let drawTail = !n.contains(tail)
 
         let path: CGPath
         switch b.kind {
@@ -199,13 +231,13 @@ enum ComicPageRenderer {
         }
 
         ctx.saveGState()
-        ctx.setFillColor(b.kind == .caption ? captionFill : CGColor(gray: 1, alpha: 1))
+        ctx.setFillColor(isCaption(b.kind) ? captionFill : CGColor(gray: 1, alpha: 1))
         ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
         ctx.setLineWidth(balloonStrokeWidth)
         ctx.setLineJoin(.round)
         ctx.addPath(path)
         ctx.drawPath(using: .fillStroke)
-        if b.kind == .thought && drawTail {
+        if case .thought = b.kind, drawTail {
             for circle in thoughtTailCircles(frame: frame, to: tailPoint) {
                 ctx.addEllipse(in: circle)
                 ctx.drawPath(using: .fillStroke)
@@ -216,8 +248,8 @@ enum ComicPageRenderer {
         let text = b.text.uppercased()
         guard !text.isEmpty else { return }
         let rect = textRect(for: b.kind, in: frame)
-        let bold = b.kind == .shout
-        let size = fit(text, in: rect.size, max: maxFontSize, min: minFontSize, bold: bold)
+        let bold = isBold(b.kind)
+        let size = fittedFontSize(text: text, in: rect.size, bold: bold)
         drawText(text, in: rect, font: letteringFont(size: size, bold: bold),
                  color: CGColor(gray: 0, alpha: 1), in: ctx)
     }
@@ -229,6 +261,7 @@ enum ComicPageRenderer {
     }
 
     /// Angle (in ellipse parameter space) of the direction from the balloon centre to `p`.
+    /// Exact "nearest edge" for circles, a close approximation for ellipses.
     private static func angle(from frame: CGRect, to p: CGPoint) -> CGFloat {
         atan2((p.y - frame.midY) / max(frame.height, 1), (p.x - frame.midX) / max(frame.width, 1))
     }
@@ -289,25 +322,21 @@ enum ComicPageRenderer {
 
     // MARK: - Lettering
 
-    static let maxFontSize: CGFloat = 14
-    static let minFontSize: CGFloat = 7
-
-    /// Text area for a balloon frame: 12 % inset on each side for round shapes, 6 % for captions.
+    /// Text area for a balloon frame: 15 % inset on each side for round shapes (speech, thought,
+    /// shout — keeps the rect's corners inside the ellipse), 6 % for captions.
     static func textRect(for kind: BalloonKind, in frame: CGRect) -> CGRect {
-        let inset: CGFloat = kind == .caption ? 0.06 : 0.12
+        let inset: CGFloat = isCaption(kind) ? 0.06 : 0.15
         return frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
     }
 
-    /// Largest size (stepping down 0.5 pt from `max`) at which the uppercased text fits `size`;
-    /// `min` when nothing fits.
-    static func fittedFontSize(text: String, in size: CGSize, max: CGFloat = 14, min: CGFloat = 7) -> CGFloat {
-        fit(text.uppercased(), in: size, max: max, min: min, bold: false)
-    }
-
-    private static func fit(_ text: String, in size: CGSize, max: CGFloat, min: CGFloat, bold: Bool) -> CGFloat {
+    /// Largest size (stepping down 0.5 pt from `max`) at which the uppercased text fits `size`
+    /// (the text area, already inset); `min` when nothing fits. `bold` selects the shout face.
+    static func fittedFontSize(text: String, in size: CGSize, max: CGFloat = 14, min: CGFloat = 7,
+                               bold: Bool = false) -> CGFloat {
+        let upper = text.uppercased()
         var s = max
         while s > min {
-            if textFits(text, fontSize: s, bold: bold, in: size) { return s }
+            if textFits(upper, fontSize: s, bold: bold, in: size) { return s }
             s -= 0.5
         }
         return min
@@ -325,32 +354,39 @@ enum ComicPageRenderer {
     }
 
     /// "Comic Sans MS" when installed, otherwise the system font (bold for shouts).
-    static func letteringFont(size: CGFloat, bold: Bool) -> NSFont {
-        if bold {
-            return NSFont(name: "ComicSansMS-Bold", size: size)
-                ?? NSFont(name: "Comic Sans MS Bold", size: size)
-                ?? NSFont.boldSystemFont(ofSize: size)
+    static func letteringFont(size: CGFloat, bold: Bool) -> CTFont {
+        let comic = CTFontCreateWithName("Comic Sans MS" as CFString, size, nil)
+        // CTFontCreateWithName silently substitutes a fallback when the font is missing.
+        guard (CTFontCopyFamilyName(comic) as String) == "Comic Sans MS" else {
+            return systemFont(size: size, bold: bold)
         }
-        return NSFont(name: "Comic Sans MS", size: size) ?? NSFont.systemFont(ofSize: size)
+        guard bold else { return comic }
+        return CTFontCreateCopyWithSymbolicTraits(comic, size, nil, .traitBold, .traitBold)
+            ?? systemFont(size: size, bold: true)
     }
 
-    private static func attributed(_ text: String, font: NSFont, color: CGColor) -> CFAttributedString {
+    private static func systemFont(size: CGFloat, bold: Bool) -> CTFont {
+        CTFontCreateUIFontForLanguage(bold ? .emphasizedSystem : .system, size, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+    }
+
+    private static func attributed(_ text: String, font: CTFont, color: CGColor) -> CFAttributedString {
         var alignment = CTTextAlignment.center
         let paragraph = withUnsafeBytes(of: &alignment) { buf in
             var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size,
                                                   value: buf.baseAddress!)
             return CTParagraphStyleCreate(&setting, 1)
         }
-        let attrs: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: color,
+            kCTParagraphStyleAttributeName: paragraph,
         ]
-        return NSAttributedString(string: text, attributes: attrs) as CFAttributedString
+        return CFAttributedStringCreate(nil, text as CFString, attrs as CFDictionary)
     }
 
     /// Draws text centred horizontally and vertically in `rect` (top-left page coordinates).
-    private static func drawText(_ text: String, in rect: CGRect, font: NSFont, color: CGColor, in ctx: CGContext) {
+    private static func drawText(_ text: String, in rect: CGRect, font: CTFont, color: CGColor, in ctx: CGContext) {
         let setter = CTFramesetterCreateWithAttributedString(attributed(text, font: font, color: color))
         let needed = CTFramesetterSuggestFrameSizeWithConstraints(
             setter, CFRange(location: 0, length: 0), nil,
