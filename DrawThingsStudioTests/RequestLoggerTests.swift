@@ -44,7 +44,7 @@ final class RequestLoggerTests: XCTestCase {
     /// open the file only after those writes have landed.
     func testOpenLogDoesNotBlockAndOpensAfterPendingWrites() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 30                        // the stall here is shorter than the timeout
+        logger.openLogTimeout = 3                         // longer than the stall here, short enough not to linger
         var contentsWhenOpened: String?
         let opened = expectation(description: "log opened")
         logger.openFile = { [logURL] url in
@@ -72,7 +72,7 @@ final class RequestLoggerTests: XCTestCase {
     /// after that open has happened opens it again.
     func testRepeatedOpenLogClicksWhilePendingOpenOnce() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 30                        // the stall here is shorter than the timeout
+        logger.openLogTimeout = 3                         // longer than the stall here, short enough not to linger
         var opens = 0
         logger.openFile = { _ in opens += 1 }
 
