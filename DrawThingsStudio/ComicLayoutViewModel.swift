@@ -437,18 +437,22 @@ final class ComicLayoutViewModel: ObservableObject {
         }
     }
 
-    /// Placements in the export scope that will render as blank placeholders: the scene has no
-    /// approved variant, or the scene no longer exists.
-    func unapprovedPlacementCount(scope: ExportScope) -> Int {
+    /// Panels in the export scope that the renderer will draw as a "Missing image" placeholder:
+    /// the same rule as `renderable(_:)` — a placement in a valid slot whose scene exists but has
+    /// no loadable approved image (not approved, or the image file/data can't be decoded).
+    /// Placements whose scene is gone are skipped by the renderer, so they are not counted.
+    func placeholderPanelCount(scope: ExportScope) -> Int {
         let pages: [ComicPage]
         switch scope {
         case .chapter: pages = chapter?.pages ?? []
         case .project: pages = project?.chapters.flatMap(\.pages) ?? []
         }
         return pages.reduce(0) { count, page in
-            count + page.placements.filter { p in
-                guard let scene = scene(id: p.sceneId, page: page) else { return true }
-                return scene.approvedVariant == nil
+            let slots = slotRects(for: page).count
+            return count + page.placements.filter { p in
+                guard p.slotIndex >= 0, p.slotIndex < slots,
+                      let scene = scene(id: p.sceneId, page: page) else { return false }
+                return image(for: scene) == nil
             }.count
         }
     }

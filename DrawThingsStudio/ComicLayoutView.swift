@@ -42,7 +42,7 @@ struct ComicLayoutView: View {
         } message: {
             Text(exportError ?? "")
         }
-        .alert("Some panels have no approved image", isPresented: Binding(
+        .alert("Some panels have no image", isPresented: Binding(
             get: { pendingExport != nil },
             set: { if !$0 { pendingExport = nil } }
         )) {
@@ -184,9 +184,9 @@ struct ComicLayoutView: View {
         }
     }
 
-    /// Asks for confirmation first when panels in the scope have no approved image.
+    /// Asks for confirmation first when panels in the scope would export as "Missing image" placeholders.
     private func runExport(_ format: ExportFormat) {
-        let count = vm.unapprovedPlacementCount(scope: scope)
+        let count = vm.placeholderPanelCount(scope: scope)
         if count > 0 {
             pendingExport = (format, count)
         } else {

@@ -648,29 +648,39 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertTrue(allPlacements(chapter).isEmpty)
     }
 
-    func testUnapprovedPlacementCountForChapterAndProject() throws {
-        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0])
+    func testPlaceholderPanelCountForChapterAndProject() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-count-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func png(_ name: String) throws -> String {
+            let url = dir.appendingPathComponent(name)
+            try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+            return url.path
+        }
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0], imagePaths: [0: try png("a.png")])
         let comic = makeVM(chapter)
         comic.selectedProject = project
         comic.autoLayoutChapter()
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 0)
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 0)
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 0)
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 0)
 
+        // Un-approved scene keeps its placement → placeholder.
         scenes[0].approvedVariant?.isApproved = false
         scenes[0].isApproved = false
         comic.sceneDidChange(scenes[0])
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 1)
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 1)
 
-        // Second chapter with one approved and one unapproved placed scene.
+        // Second chapter: approved with an image, approved with a missing file, and one un-approved.
         let ch2 = StoryChapter(title: "Ch Two", sortOrder: 1)
         context.insert(ch2)
         ch2.project = project
+        let paths: [String?] = [try png("b.png"), dir.appendingPathComponent("gone.png").path, try png("c.png")]
         var ch2Scenes: [StoryScene] = []
-        for i in 0..<2 {
+        for i in 0..<3 {
             let s = StoryScene(title: "T\(i)", sortOrder: i)
             context.insert(s)
             s.chapter = ch2
-            let v = SceneVariant(prompt: "p", isSelected: true, isApproved: true)
+            let v = SceneVariant(prompt: "p", imagePath: paths[i], isSelected: true, isApproved: true)
             context.insert(v)
             v.scene = s
             s.isApproved = true
@@ -678,17 +688,17 @@ final class ComicLayoutViewModelTests: XCTestCase {
         }
         comic.chapter = ch2
         comic.autoLayoutChapter()
-        ch2Scenes[1].approvedVariant?.isApproved = false
-        ch2Scenes[1].isApproved = false
-        comic.sceneDidChange(ch2Scenes[1])
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 1)
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 2)
+        ch2Scenes[2].approvedVariant?.isApproved = false
+        ch2Scenes[2].isApproved = false
+        comic.sceneDidChange(ch2Scenes[2])
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 2, "missing file + un-approved")
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 3)
 
-        // A placement whose scene is gone counts too.
-        ch2.scenes.removeAll { $0.id == ch2Scenes[0].id }
-        context.delete(ch2Scenes[0])
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 2)
-        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 3)
+        // A placement whose scene is gone is not drawn at all, so it is not counted.
+        ch2.scenes.removeAll { $0.id == ch2Scenes[2].id }
+        context.delete(ch2Scenes[2])
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 1)
+        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 2)
     }
 
     // MARK: - Helpers
