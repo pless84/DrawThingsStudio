@@ -68,6 +68,10 @@ final class ComicLayoutViewModel: ObservableObject {
     private var imageCache: [UUID: CGImage] = [:]
     /// Variant ids whose image could not be loaded (avoids re-reading the disk every frame).
     private var missingImages: Set<UUID> = []
+    /// Decodes a variant image from its file path or stored data. Replaceable for tests.
+    var imageDecoder: @Sendable (_ path: String?, _ data: Data?) -> CGImage? = { path, data in
+        ComicLayoutViewModel.decodeImage(path: path, data: data)
+    }
 
     /// Page-list thumbnails, keyed by page id and valid for one `thumbnailRevision` of the page.
     private struct Thumbnail { let revision: Int; let width: CGFloat; let image: CGImage }
@@ -406,18 +410,26 @@ final class ComicLayoutViewModel: ObservableObject {
         guard let variant = scene.approvedVariant else { return nil }
         if let cached = imageCache[variant.id] { return cached }
         if missingImages.contains(variant.id) { return nil }
-        var source: CGImageSource?
-        if let path = variant.imagePath {
-            source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
-        } else if let data = variant.imageData {
-            source = CGImageSourceCreateWithData(data as CFData, nil)
-        }
-        guard let source, let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let image = imageDecoder(variant.imagePath, variant.imageData) else {
             missingImages.insert(variant.id)
             return nil
         }
         imageCache[variant.id] = image
         return image
+    }
+
+    /// The one decoding rule for panel images: the file at `path` if given, else `data`.
+    nonisolated static func decodeImage(path: String?, data: Data?) -> CGImage? {
+        let source: CGImageSource?
+        if let path {
+            source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
+        } else if let data {
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        } else {
+            source = nil
+        }
+        guard let source else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     private func imageAspect(for scene: StoryScene, pageAspect: Double) -> Double {
@@ -441,19 +453,52 @@ final class ComicLayoutViewModel: ObservableObject {
     /// the same rule as `renderable(_:)` — a placement in a valid slot whose scene exists but has
     /// no loadable approved image (not approved, or the image file/data can't be decoded).
     /// Placements whose scene is gone are skipped by the renderer, so they are not counted.
-    func placeholderPanelCount(scope: ExportScope) -> Int {
+    /// Images are decoded off the main actor first (see `prefetchImages`), so this doesn't block
+    /// the UI, and the export that follows reuses them.
+    func placeholderPanelCount(scope: ExportScope) async -> Int {
+        await prefetchImages(scope: scope)
+        return exportPlacements(scope: scope).reduce(0) { count, item in
+            count + (image(for: item.scene) == nil ? 1 : 0)
+        }
+    }
+
+    /// Placements the renderer draws for the scope, with their scenes (valid slot, scene exists).
+    private func exportPlacements(scope: ExportScope) -> [(page: ComicPage, scene: StoryScene)] {
         let pages: [ComicPage]
         switch scope {
         case .chapter: pages = chapter?.pages ?? []
         case .project: pages = project?.chapters.flatMap(\.pages) ?? []
         }
-        return pages.reduce(0) { count, page in
+        return pages.flatMap { page -> [(page: ComicPage, scene: StoryScene)] in
             let slots = slotRects(for: page).count
-            return count + page.placements.filter { p in
+            return page.placements.compactMap { p in
                 guard p.slotIndex >= 0, p.slotIndex < slots,
-                      let scene = scene(id: p.sceneId, page: page) else { return false }
-                return image(for: scene) == nil
-            }.count
+                      let scene = scene(id: p.sceneId, page: page) else { return nil }
+                return (page, scene)
+            }
+        }
+    }
+
+    /// Decodes the scope's not-yet-cached approved images on a background task and stores them in
+    /// the image cache (or marks them missing), so rendering the scope afterwards never decodes on
+    /// the main actor.
+    func prefetchImages(scope: ExportScope) async {
+        var seen = Set<UUID>()
+        var jobs: [(id: UUID, path: String?, data: Data?)] = []
+        for item in exportPlacements(scope: scope) {
+            guard let variant = item.scene.approvedVariant,
+                  imageCache[variant.id] == nil, !missingImages.contains(variant.id),
+                  seen.insert(variant.id).inserted else { continue }
+            jobs.append((variant.id, variant.imagePath, variant.imageData))
+        }
+        guard !jobs.isEmpty else { return }
+        let decode = imageDecoder
+        let work = jobs
+        let results = await Task.detached(priority: .userInitiated) {
+            work.map { job in (job.id, decode(job.path, job.data)) }
+        }.value
+        for (id, image) in results {
+            if let image { imageCache[id] = image } else { missingImages.insert(id) }
         }
     }
 
@@ -489,6 +534,7 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Builds renderable pages here (reads SwiftData) and renders/encodes them off the main actor.
     func makeExportData(format: ExportFormat, scope: ExportScope) async throws -> Data {
         guard let project else { throw ComicLayoutError.noProject }
+        await prefetchImages(scope: scope)
         let pages = exportPages(scope: scope)
         // The pages now hold the decoded images they need; drop the cache so a project-wide export
         // does not keep every chapter's images alive (the open chapter reloads lazily).
@@ -757,6 +803,12 @@ final class ComicLayoutViewModel: ObservableObject {
             if renderThumbnail(page, width: t.width, revision: revision) != nil { changed = true }
         }
         if changed { objectWillChange.send() }
+    }
+
+    /// Releases decoded panel images after an export check the user cancelled (a project-wide check
+    /// holds every chapter's images; the open chapter reloads lazily).
+    func releaseExportImages() {
+        clearImageCache()
     }
 
     private func clearImageCache() {

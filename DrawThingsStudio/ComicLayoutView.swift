@@ -14,7 +14,11 @@ struct ComicLayoutView: View {
     @State private var scope: ExportScope = .chapter
     @State private var exportError: String?
     /// Export waiting for confirmation because some panels would export as blank placeholders.
-    @State private var pendingExport: (format: ExportFormat, count: Int)?
+    @State private var pendingExport: (format: ExportFormat, scope: ExportScope, count: Int)?
+    /// True while panel images are loaded and checked before an export (runs off the main thread).
+    @State private var isPreparingExport = false
+    /// The running export check; cancelled when the view goes away so no save panel appears later.
+    @State private var exportCheckTask: Task<Void, Never>?
 
     var body: some View {
         HSplitView {
@@ -34,6 +38,11 @@ struct ComicLayoutView: View {
             inspectorColumn
                 .frame(minWidth: 250, idealWidth: 290, maxWidth: 360)
         }
+        .onDisappear {
+            exportCheckTask?.cancel()
+            exportCheckTask = nil
+            isPreparingExport = false
+        }
         .alert("Export failed", isPresented: Binding(
             get: { exportError != nil },
             set: { if !$0 { exportError = nil } }
@@ -47,11 +56,14 @@ struct ComicLayoutView: View {
             set: { if !$0 { pendingExport = nil } }
         )) {
             Button("Export Anyway") {
-                if let format = pendingExport?.format { performExport(format) }
+                if let pending = pendingExport { performExport(pending.format, scope: pending.scope) }
                 pendingExport = nil
             }
             .accessibilityIdentifier("comic.exportAnyway")
-            Button("Cancel", role: .cancel) { pendingExport = nil }
+            Button("Cancel", role: .cancel) {
+                pendingExport = nil
+                vm.releaseExportImages()
+            }
         } message: {
             let n = pendingExport?.count ?? 0
             Text("\(n) panel\(n == 1 ? "" : "s") will export as blank placeholders.")
@@ -160,7 +172,7 @@ struct ComicLayoutView: View {
                     Label("Export PDF", systemImage: "doc.richtext")
                 }
                 .buttonStyle(NeumorphicButtonStyle())
-                .disabled(vm.isExporting || !vm.canExport(scope: scope))
+                .disabled(vm.isExporting || isPreparingExport || !vm.canExport(scope: scope))
                 .accessibilityIdentifier("comic.exportPDF")
 
                 Button {
@@ -169,14 +181,14 @@ struct ComicLayoutView: View {
                     Label("Export CBZ", systemImage: "books.vertical")
                 }
                 .buttonStyle(NeumorphicButtonStyle())
-                .disabled(vm.isExporting || !vm.canExport(scope: scope))
+                .disabled(vm.isExporting || isPreparingExport || !vm.canExport(scope: scope))
                 .accessibilityIdentifier("comic.exportCBZ")
             }
 
-            if vm.isExporting {
+            if vm.isExporting || isPreparingExport {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Rendering pages…")
+                    Text(vm.isExporting ? "Rendering pages…" : "Checking panels…")
                         .font(.caption)
                         .foregroundColor(.neuTextSecondary)
                 }
@@ -185,16 +197,25 @@ struct ComicLayoutView: View {
     }
 
     /// Asks for confirmation first when panels in the scope would export as "Missing image" placeholders.
+    /// The check loads panel images off the main thread; the export then reuses them.
     private func runExport(_ format: ExportFormat) {
-        let count = vm.placeholderPanelCount(scope: scope)
-        if count > 0 {
-            pendingExport = (format, count)
-        } else {
-            performExport(format)
+        guard !isPreparingExport else { return }
+        isPreparingExport = true
+        let scope = scope
+        exportCheckTask = Task {
+            let count = await vm.placeholderPanelCount(scope: scope)
+            isPreparingExport = false
+            exportCheckTask = nil
+            guard !Task.isCancelled else { return }
+            if count > 0 {
+                pendingExport = (format, scope, count)
+            } else {
+                performExport(format, scope: scope)
+            }
         }
     }
 
-    private func performExport(_ format: ExportFormat) {
+    private func performExport(_ format: ExportFormat, scope: ExportScope) {
         Task {
             do {
                 try await vm.export(format: format, scope: scope)

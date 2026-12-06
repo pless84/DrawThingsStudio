@@ -648,7 +648,7 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertTrue(allPlacements(chapter).isEmpty)
     }
 
-    func testPlaceholderPanelCountForChapterAndProject() throws {
+    func testPlaceholderPanelCountForChapterAndProject() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-count-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -661,14 +661,17 @@ final class ComicLayoutViewModelTests: XCTestCase {
         let comic = makeVM(chapter)
         comic.selectedProject = project
         comic.autoLayoutChapter()
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 0)
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 0)
+        let n1 = await comic.placeholderPanelCount(scope: .chapter)
+        XCTAssertEqual(n1, 0)
+        let n2 = await comic.placeholderPanelCount(scope: .project)
+        XCTAssertEqual(n2, 0)
 
         // Un-approved scene keeps its placement → placeholder.
         scenes[0].approvedVariant?.isApproved = false
         scenes[0].isApproved = false
         comic.sceneDidChange(scenes[0])
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 1)
+        let n3 = await comic.placeholderPanelCount(scope: .chapter)
+        XCTAssertEqual(n3, 1)
 
         // Second chapter: approved with an image, approved with a missing file, and one un-approved.
         let ch2 = StoryChapter(title: "Ch Two", sortOrder: 1)
@@ -691,14 +694,47 @@ final class ComicLayoutViewModelTests: XCTestCase {
         ch2Scenes[2].approvedVariant?.isApproved = false
         ch2Scenes[2].isApproved = false
         comic.sceneDidChange(ch2Scenes[2])
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 2, "missing file + un-approved")
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 3)
+        let n4 = await comic.placeholderPanelCount(scope: .chapter)
+        XCTAssertEqual(n4, 2, "missing file + un-approved")
+        let n5 = await comic.placeholderPanelCount(scope: .project)
+        XCTAssertEqual(n5, 3)
 
         // A placement whose scene is gone is not drawn at all, so it is not counted.
         ch2.scenes.removeAll { $0.id == ch2Scenes[2].id }
         context.delete(ch2Scenes[2])
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .chapter), 1)
-        XCTAssertEqual(comic.placeholderPanelCount(scope: .project), 2)
+        let n6 = await comic.placeholderPanelCount(scope: .chapter)
+        XCTAssertEqual(n6, 1)
+        let n7 = await comic.placeholderPanelCount(scope: .project)
+        XCTAssertEqual(n7, 2)
+    }
+
+    func testPlaceholderCountDecodesImagesOffMainAndWarmsCache() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-async-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var paths: [Int: String] = [:]
+        for i in 0..<2 {
+            let url = dir.appendingPathComponent("p\(i).png")
+            try writePNG(gray: 0.4, width: 32, height: 32, to: url)
+            paths[i] = url.path
+        }
+        let (project, chapter, _) = makeChapter(count: 2, approved: [0, 1], imagePaths: paths)
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        _ = try await comic.makeExportData(format: .pdf, scope: .chapter)   // clears the image cache
+        XCTAssertEqual(comic.cachedImageCount, 0)
+
+        let decodeThreads = DecodeThreadLog()
+        comic.imageDecoder = { path, data in
+            decodeThreads.record(Thread.isMainThread)
+            return ComicLayoutViewModel.decodeImage(path: path, data: data)
+        }
+        let count = await comic.placeholderPanelCount(scope: .chapter)
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(comic.cachedImageCount, 2, "decoded images are kept for the export that follows")
+        XCTAssertEqual(decodeThreads.calls.count, 2)
+        XCTAssertFalse(decodeThreads.calls.contains(true), "images must not be decoded on the main thread")
     }
 
     // MARK: - Helpers
@@ -733,4 +769,11 @@ final class ComicLayoutViewModelTests: XCTestCase {
         }
         return names
     }
+}
+
+private nonisolated final class DecodeThreadLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [Bool] = []
+    func record(_ onMain: Bool) { lock.lock(); _calls.append(onMain); lock.unlock() }
+    var calls: [Bool] { lock.lock(); defer { lock.unlock() }; return _calls }
 }
