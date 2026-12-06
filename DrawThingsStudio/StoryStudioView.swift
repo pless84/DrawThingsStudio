@@ -12,6 +12,7 @@ struct StoryStudioView: View {
     @ObservedObject var viewModel: StoryStudioViewModel
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
+    @State private var showingImportSheet = false
 
     var body: some View {
         Group {
@@ -26,6 +27,9 @@ struct StoryStudioView: View {
         }
         .sheet(isPresented: $viewModel.showingNewProjectSheet) {
             NewProjectSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $showingImportSheet) {
+            StoryImportSheet { project in viewModel.selectProject(project) }
         }
         .sheet(isPresented: $viewModel.showingCharacterEditor) {
             if let character = viewModel.editingCharacter {
@@ -118,6 +122,12 @@ struct StoryStudioView: View {
                     }
                 }
             }
+
+            Button(action: { showingImportSheet = true }) {
+                Label("New Comic from Story…", systemImage: "text.book.closed")
+            }
+            .buttonStyle(NeumorphicButtonStyle())
+            .accessibilityIdentifier("storyStudio.newComicFromStory")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .neuBackground()
@@ -176,6 +186,14 @@ struct StoryStudioView: View {
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("New project")
                 .accessibilityIdentifier("storyStudio_newProjectFromNav")
+
+                Button(action: { showingImportSheet = true }) {
+                    Image(systemName: "text.book.closed")
+                        .foregroundColor(.neuTextSecondary)
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .help("New comic from story…")
+                .accessibilityIdentifier("storyStudio.newComicFromStoryNav")
 
                 Button(action: {
                     viewModel.showingProjectSettings = true

@@ -15,6 +15,7 @@ struct StoryProjectLibraryView: View {
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
 
     @State private var searchText = ""
+    @State private var showingImportSheet = false
     @State private var selectedProject: StoryProject?
     @State private var showingDeleteConfirmation = false
     @State private var projectToDelete: StoryProject?
@@ -52,6 +53,13 @@ struct StoryProjectLibraryView: View {
                     }
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .accessibilityIdentifier("storyLibrary_newProject")
+
+                    Button(action: { showingImportSheet = true }) {
+                        Image(systemName: "text.book.closed")
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("New comic from story…")
+                    .accessibilityIdentifier("storyLibrary_newComicFromStory")
                 }
                 .padding()
 
@@ -109,6 +117,9 @@ struct StoryProjectLibraryView: View {
         .navigationTitle("Story Projects")
         .sheet(isPresented: $storyViewModel.showingNewProjectSheet) {
             NewProjectSheet(viewModel: storyViewModel)
+        }
+        .sheet(isPresented: $showingImportSheet) {
+            StoryImportSheet { project in openProject(project) }
         }
         .alert("Delete Project?", isPresented: $showingDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
