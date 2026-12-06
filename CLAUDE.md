@@ -107,6 +107,18 @@ Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
 - **Variant System:** Multiple generation attempts per scene, select best, approve scenes
 - **Project Library:** Browse/manage story projects with detail panel
 
+### Story Studio: Comic workflow
+- **Import:** "New Comic from Story…" (`StoryImporter` / `StoryImportView`) turns pasted or file text into chapters, scenes, characters, structured dialogue (`StoryScene.dialogueLines`, JSON in `dialogueLinesJSON`) and narration, via the selected LLM provider
+- **Generate & approve:** panel size hints (`full`/`half`/`quarter`/`wide`) set generation dimensions (`PanelSizing`); "Generate chapter" / "Generate all ungenerated" batch-generate scenes without variants; approve one variant per scene
+- **Scenes | Comic switch** in the navigator header. Comic mode replaces the centre/right columns with `ComicLayoutView`: page thumbnails | WYSIWYG page editor | inspector
+- **Auto-layout** (`ComicLayoutViewModel.autoLayoutChapter`) places approved, unplaced scenes onto new pages (templates in `ComicLayoutTemplates.swift`, planner in `ComicAutoLayout.swift`); never deletes user pages; idempotent. Unapproved scenes stay in the tray
+- **Editing:** template picker, drag panels between slots (grip) or from the tray, drag to pan the crop, pinch/scroll/slider to zoom; balloons: drag to move, corner handle to resize, orange handle for the tail, double-click to edit text, kind picker in the inspector
+- **`userEdited` balloons** are never touched automatically: re-layout and scene dialogue/narration edits (`StoryStudioViewModel.onSceneChanged` → `sceneDidChange`) rebuild only unedited balloons; unapproving a scene removes its placement
+- **Rendering:** one CoreGraphics renderer (`ComicPageRenderer`) draws the editor Canvas, thumbnails and exports, so the preview matches the output
+- **Export:** PDF (vector lettering) or CBZ (JPEG pages + `ComicInfo.xml`, in-app `ZipWriter`) for the chapter or whole project, rendered off the main actor; saved via `NSSavePanel`, last folder remembered as a security-scoped bookmark (`dts.comicExportFolderBookmark`)
+- **Project settings:** comic page size (US comic 6.625×10.25 in default, A4), export DPI (default 300), right-to-left reading (manga)
+- **Scene editor:** structured dialogue editor (speaker picker, text, speech/thought/shout); legacy free-text dialogue shows read-only with a "Convert" button that splits `Name: text` lines
+
 ### Key Files
 | File | Purpose |
 |------|---------|
@@ -134,6 +146,15 @@ Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
 | `CharacterEditorView.swift` | Character creation/editing with appearances |
 | `SceneEditorView.swift` | Scene composition with characters, settings, camera |
 | `StoryProjectLibraryView.swift` | Project browser for Library section |
+| `StoryImporter.swift` / `StoryImportView.swift` | Story text → chapters/scenes/dialogue via LLM, review sheet |
+| `ComicDataModels.swift` | `ComicPage`, `ComicPanelPlacement`, `ComicBalloon`, `DialogueLine`, `AppSchema` |
+| `ComicLayoutTemplates.swift` | Built-in page templates (normalized slots, margins, gutters) |
+| `ComicAutoLayout.swift` | Template choice per run of approved panels, balloon planning |
+| `PanelSizing.swift` | Page inches/aspect, panel size hint → generation dimensions |
+| `ComicPageRenderer.swift` | CoreGraphics page renderer (panels + balloons) for preview and export |
+| `ComicExporter.swift` / `ZipWriter.swift` | PDF and CBZ export, stored ZIP writer |
+| `ComicLayoutViewModel.swift` | Comic mode state: auto-layout, placement/balloon editing, export |
+| `ComicLayoutView.swift` / `ComicLayoutView+Subviews.swift` | Comic mode UI: pages, Canvas page editor, inspector, tray |
 
 ## Architecture
 
@@ -328,9 +349,12 @@ Fixed: Selecting a preset now populates the Model field via `editModel = preset.
 - ~~Cloud Model Catalog~~ - Models fetched from Draw Things GitHub repo
 - ~~Direct StoryFlow Execution~~ - Run workflows directly via Draw Things API
 - ~~Story Studio Phase 1~~ - Projects, characters, settings, scenes, prompt assembly, generation, variants
+- ~~Story Studio Phase 2 batch generation~~ - Generate chapter / all ungenerated with "Panel n of N" progress
+- ~~Story Studio Phase 5 PDF/CBZ~~ - Comic page renderer with balloons, PDF and CBZ export
 
 ### Story Studio Phase 2: Narrative Structure + Batch Generation
-- Chapters with reordering, generate entire chapters with one click, progress tracking
+- Chapters with reordering
+- ~~Generate entire chapters with one click, progress tracking~~ (done: comic workflow)
 
 ### Story Studio Phase 3: Character Appearances + Development
 - Multiple appearances per character timeline, appearance-specific reference generation
@@ -339,7 +363,8 @@ Fixed: Selecting a preset now populates the Model field via `editModel = preset.
 - Story outline generation, character sheet generation, dialogue writing, prompt optimization
 
 ### Story Studio Phase 5: Export Formats
-- Comic page renderer, storyboard renderer, PDF export, image sequence export
+- ~~Comic page renderer, PDF export~~ (done: comic workflow, plus CBZ)
+- Storyboard renderer, image sequence export
 
 ### Other Phases
 1. **Image Evaluation via LLM** - Connect vision-capable LLMs (LLaVA, Qwen-VL) via Ollama for quality assessment

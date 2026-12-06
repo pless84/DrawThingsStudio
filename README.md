@@ -73,6 +73,7 @@ Visual narrative system for creating stories with consistent characters across s
 - **Scene Editor**: Setting picker, character presence with expression/pose/position, camera angles, mood, prompt overrides
 - **Variant System**: Multiple generation attempts per scene, select best, approve scenes
 - **Project Library**: Browse and manage story projects with detail panel
+- **Comic Workflow**: Import a story ("New Comic from Story…"), batch-generate and approve panels, then switch to **Comic** mode to auto-lay out approved panels on page templates with app-lettered speech, thought, shout and caption balloons you can drag, resize and edit — and export the chapter or whole project as **PDF** or **CBZ** (US comic or A4 pages, configurable DPI, right-to-left manga reading)
 
 ### Cloud Model Catalog
 
@@ -203,13 +204,14 @@ DrawThingsStudio/
 - [x] **Cloud Model Catalog** — ~400 models from Draw Things GitHub repo
 - [x] **Story Studio Phase 1** — Characters, settings, scenes, prompt assembly, generation, variants
 - [x] **DT Project Browser** — Browse Draw Things .sqlite3 databases with thumbnails and metadata
+- [x] **Comic Workflow** — Story import, chapter batch generation, comic page layout with balloons, PDF/CBZ export
 
 ### Upcoming
 
-- [ ] **Story Studio Phase 2** — Chapters, batch generation, progress tracking
+- [ ] **Story Studio Phase 2** — Chapter reordering (batch generation and progress tracking done)
 - [ ] **Story Studio Phase 3** — Character appearance timeline, appearance-specific references
 - [ ] **Story Studio Phase 4** — LLM-assisted story development, prompt optimization
-- [ ] **Story Studio Phase 5** — Comic/storyboard renderer, PDF/image export
+- [ ] **Story Studio Phase 5** — Storyboard renderer, image sequence export (comic renderer and PDF/CBZ export done)
 - [ ] **Image Evaluation via LLM** — Vision model quality assessment and prompt scoring
 - [ ] **Conditional Logic** — If/else branching based on image analysis
 - [ ] **Batch Processing** — Queue workflows, parameter sweeps
