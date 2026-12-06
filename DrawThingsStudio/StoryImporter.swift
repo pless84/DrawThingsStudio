@@ -174,7 +174,8 @@ enum StoryImportError: LocalizedError {
 
 enum StoryChunker {
     /// Splits a story into chapter-sized chunks.
-    /// - Chapter headings (`# …`, `## …`, `### …`, `Chapter X…`, `Part X…`) start a new chunk; the heading
+    /// - Chapter headings (≤ 80 chars: `# …`, `## …`, `### …`, or `Chapter`/`Part` + number, roman numeral
+    ///   or one…twelve, optionally followed by `:`/`.`/dash and a subtitle) start a new chunk; the heading
     ///   text (minus leading #'s) becomes the title and is not part of the chunk text.
     /// - Sections longer than `maxChars` are split on paragraph boundaries (blank lines); follow-on pieces of
     ///   a titled section are titled "<title> (cont.)". A single paragraph longer than `maxChars` becomes its
@@ -217,13 +218,17 @@ enum StoryChunker {
     }
 
     private static let headingRegexes: [NSRegularExpression] = [
-        try! NSRegularExpression(pattern: #"^#{1,3}\s+.+"#, options: [.caseInsensitive]),
-        try! NSRegularExpression(pattern: #"^(chapter|part)\s+[\w\d]+[:.\s-]?.*$"#, options: [.caseInsensitive])
+        try! NSRegularExpression(pattern: #"^#{1,3}\s+.+$"#, options: [.caseInsensitive]),
+        try! NSRegularExpression(
+            pattern: #"^(chapter|part)\s+(\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b\s*([:.\-–—]\s*.*)?$"#,
+            options: [.caseInsensitive])
     ]
+
+    static let maxHeadingLength = 80
 
     static func headingTitle(_ line: String) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, trimmed.count <= maxHeadingLength else { return nil }
         let range = NSRange(trimmed.startIndex..., in: trimmed)
         guard headingRegexes.contains(where: { $0.firstMatch(in: trimmed, range: range) != nil }) else { return nil }
         let title = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)

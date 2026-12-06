@@ -64,6 +64,20 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertFalse(chunks[0].text.contains("Rain"))
     }
 
+    func testMoreHeadingForms() {
+        let text = "Chapter Three: The Storm\nRain.\n\nPART II\nMore rain.\n\nChapter 4 — Calm\nSun."
+        let chunks = StoryChunker.chunks(text)
+        XCTAssertEqual(chunks.map(\.title), ["Chapter Three: The Storm", "PART II", "Chapter 4 — Calm"])
+        XCTAssertNil(StoryChunker.headingTitle("Chapter 1: " + String(repeating: "x", count: 80)))
+    }
+
+    func testProseStartingWithPartIsNotAHeading() {
+        let chunks = StoryChunker.chunks("Part of me wanted to stay.\n\nShe left.")
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertNil(chunks[0].title)
+        XCTAssertNil(StoryChunker.headingTitle("Chapter and verse, she said."))
+    }
+
     func testChunksLongStoryOnParagraphs() {
         let paragraphs = (0..<20).map { i -> String in
             let prefix = "P\(i) "
