@@ -813,6 +813,13 @@ struct StoryStudioView: View {
                     .padding(6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .neuInset(cornerRadius: 6)
+            } else if let status = viewModel.statusMessage {
+                Text(status)
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("storyStudio_statusMessage")
             }
         }
     }

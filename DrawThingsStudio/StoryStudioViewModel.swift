@@ -44,6 +44,8 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var batchProgress: (done: Int, total: Int)?
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
     @Published var errorMessage: String?
+    /// Neutral (non-error) generation status, e.g. "All panels already generated".
+    @Published var statusMessage: String?
 
     // MARK: - Assembled Prompt Preview
 
@@ -55,10 +57,14 @@ final class StoryStudioViewModel: ObservableObject {
     /// Internal (not private) so unit tests can inject a fake provider.
     var client: (any DrawThingsProvider)?
     private var generationTask: Task<Void, Never>?
+    /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
+    /// still finish later; only the run whose token is current may write the trailing state.
+    private var generationRunID = UUID()
     private var modelContext: ModelContext?
 
     /// Comic-layout hook: called after a scene's dialogue/narration edits and on approve/unapprove
-    /// so the Comic tab can rebuild balloons or drop the scene's placement. Kept as a closure to
+    /// so the Comic tab can rebuild balloons (an unapproved scene keeps its placement as a grey
+    /// placeholder). Kept as a closure to
     /// avoid coupling this view model to `ComicLayoutViewModel`.
     var onSceneChanged: ((StoryScene) -> Void)?
     private var pendingSceneChange: (scene: StoryScene, task: Task<Void, Never>)?
@@ -328,33 +334,57 @@ final class StoryStudioViewModel: ObservableObject {
         guard !isGenerating else { return }
 
         errorMessage = nil
+        statusMessage = nil
         isGenerating = true
         progressFraction = 0
         progress = .starting
 
+        let runID = UUID()
+        generationRunID = runID
+        let prompt = editablePrompt.isEmpty ? nil : editablePrompt
         generationTask = Task {
             do {
-                try await generate(scene: scene, project: project, promptOverride: editablePrompt.isEmpty ? nil : editablePrompt)
+                try await generate(scene: scene, project: project, promptOverride: prompt, runID: runID)
             } catch is CancellationError {
-                progress = .failed("Cancelled")
-                errorMessage = "Generation was cancelled"
+                // User-initiated cancel: cancelGeneration() already reset the state; not an error.
             } catch let error as DrawThingsError {
-                progress = .failed(error.localizedDescription)
-                errorMessage = error.localizedDescription
-                connectionStatus = .error(error.localizedDescription)
+                if isCurrentRun(runID) {
+                    progress = .failed(error.localizedDescription)
+                    errorMessage = error.localizedDescription
+                    connectionStatus = .error(error.localizedDescription)
+                }
             } catch {
-                progress = .failed(error.localizedDescription)
-                errorMessage = error.localizedDescription
+                if isCurrentRun(runID) {
+                    progress = .failed(error.localizedDescription)
+                    errorMessage = error.localizedDescription
+                }
             }
 
+            guard isCurrentRun(runID) else { return }
             isGenerating = false
+            generationTask = nil
         }
+    }
+
+    private func isCurrentRun(_ runID: UUID) -> Bool {
+        generationRunID == runID && !Task.isCancelled
+    }
+
+    /// The scene still exists (not deleted from its context).
+    private func isLive(_ scene: StoryScene) -> Bool {
+        scene.modelContext != nil && !scene.isDeleted
     }
 
     /// Generates one image for `scene` and appends it as a variant.
     /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
     /// Throws on connection/generation failure; callers own error presentation.
-    func generate(scene: StoryScene, project: StoryProject, promptOverride: String?) async throws {
+    /// `runID` (from generateScene/runBatch) stops a stale run from writing progress.
+    func generate(scene: StoryScene, project: StoryProject, promptOverride: String?,
+                  runID: UUID? = nil) async throws {
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let runID else { return true }
+            return self?.generationRunID == runID
+        }
         let settings = AppSettings.shared
         if client == nil {
             client = settings.createDrawThingsClient()
@@ -368,7 +398,7 @@ final class StoryStudioViewModel: ObservableObject {
         guard connected else {
             throw DrawThingsError.connectionFailed("Draw Things is not reachable")
         }
-        connectionStatus = .connected
+        if isCurrent() { connectionStatus = .connected }
 
         // Assemble prompt
         let assembled = PromptAssembler.assemble(
@@ -399,6 +429,7 @@ final class StoryStudioViewModel: ObservableObject {
             prompt: finalPrompt,
             config: config,
             onProgress: { [weak self] progress in
+                guard isCurrent() else { return }
                 self?.progress = progress
                 self?.progressFraction = progress.fraction
             }
@@ -406,6 +437,11 @@ final class StoryStudioViewModel: ObservableObject {
 
         // The clients don't observe cancellation, so honour it here, before any variant is saved.
         try Task.checkCancellation()
+        // The scene may have been deleted while Draw Things was generating.
+        guard isLive(scene) else {
+            logger.info("Scene was deleted during generation; result discarded")
+            return
+        }
 
         // Save variants and persist to GeneratedImages on disk.
         // Images are stored as files via ImageStorageManager (not as Data
@@ -444,8 +480,10 @@ final class StoryStudioViewModel: ObservableObject {
         }
 
         project.modifiedAt = Date()
-        progress = .complete
-        progressFraction = 1.0
+        if isCurrent() {
+            progress = .complete
+            progressFraction = 1.0
+        }
         logger.info("Generated scene: \(scene.title)")
     }
 
@@ -463,7 +501,8 @@ final class StoryStudioViewModel: ObservableObject {
         runBatch(scenes: project.sortedChapters.flatMap { $0.sortedScenes }, project: project)
     }
 
-    /// Sequential batch. Skips scenes that already have variants. Cancel cancels the task,
+    /// Sequential batch. Skips scenes that already have variants or were deleted (also when deleted
+    /// mid-batch). With nothing to generate, statusMessage says so. Cancel cancels the task,
     /// aborting the in-flight panel (no partial variant is saved) and skipping the rest.
     /// If one panel fails the batch continues with the next one; at the end errorMessage
     /// reads "<k> of <N> panels failed: <last error>". Draw Things being unreachable will
@@ -474,50 +513,63 @@ final class StoryStudioViewModel: ObservableObject {
             errorMessage = "Please set a model in project settings"
             return
         }
-        let pending = scenes.filter { $0.variants.isEmpty }
-        guard !pending.isEmpty else { return }
+        let live = scenes.filter(isLive)
+        let pending = live.filter { $0.variants.isEmpty }
+        guard !pending.isEmpty else {
+            errorMessage = nil
+            statusMessage = live.isEmpty ? "No panels to generate" : "All panels already generated"
+            return
+        }
 
         errorMessage = nil
+        statusMessage = nil
         isGenerating = true
         progressFraction = 0
         progress = .starting
         batchProgress = (done: 0, total: pending.count)
 
+        let runID = UUID()
+        generationRunID = runID
         generationTask = Task {
             var failures = 0
             var lastError = ""
             for (index, scene) in pending.enumerated() {
-                if Task.isCancelled { break }
+                if !isCurrentRun(runID) { break }
+                guard isLive(scene) else { continue }       // deleted while the batch was running
                 batchProgress = (done: index, total: pending.count)
                 progressFraction = 0
                 do {
-                    try await generate(scene: scene, project: project, promptOverride: nil)
+                    try await generate(scene: scene, project: project, promptOverride: nil, runID: runID)
                 } catch is CancellationError {
                     break
                 } catch {
-                    if Task.isCancelled { break }
+                    if !isCurrentRun(runID) { break }
                     failures += 1
                     lastError = "\(scene.title): \(error.localizedDescription)"
                 }
             }
-            if !Task.isCancelled {
-                if failures > 0 {
-                    errorMessage = "\(failures) of \(pending.count) panels failed: \(lastError)"
-                } else {
-                    progress = .complete
-                }
-                batchProgress = nil
-                isGenerating = false
+            guard isCurrentRun(runID) else { return }
+            if failures > 0 {
+                errorMessage = "\(failures) of \(pending.count) panels failed: \(lastError)"
+            } else {
+                progress = .complete
             }
+            batchProgress = nil
+            isGenerating = false
+            generationTask = nil
         }
     }
 
+    /// Cancels the current run. Its late result is ignored (see `generationRunID`); a user cancel
+    /// shows a neutral status, not an error.
     func cancelGeneration() {
         generationTask?.cancel()
         generationTask = nil
+        generationRunID = UUID()
         batchProgress = nil
         isGenerating = false
         progress = .failed("Cancelled")
+        statusMessage = "Generation cancelled"
     }
 
     func checkConnection() async {
@@ -614,12 +666,14 @@ final class StoryStudioViewModel: ObservableObject {
     func scheduleSceneContentChanged(_ scene: StoryScene) {
         if let pending = pendingSceneChange {
             pending.task.cancel()
-            if pending.scene.id != scene.id { onSceneChanged?(pending.scene) }
+            if pending.scene.id != scene.id, isLive(pending.scene) { onSceneChanged?(pending.scene) }
         }
         let task = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled, let self else { return }
             self.pendingSceneChange = nil
+            // The scene may have been deleted during the debounce window.
+            guard self.isLive(scene) else { return }
             self.onSceneChanged?(scene)
         }
         pendingSceneChange = (scene, task)
