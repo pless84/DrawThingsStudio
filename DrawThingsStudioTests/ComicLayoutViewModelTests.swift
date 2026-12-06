@@ -1,0 +1,402 @@
+import XCTest
+import SwiftData
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+@testable import DrawThingsStudio
+
+@MainActor
+final class ComicLayoutViewModelTests: XCTestCase {
+
+    // MARK: - Fixtures
+
+    private var context: ModelContext!
+    private var container: ModelContainer!
+
+    override func setUp() async throws {
+        let config = ModelConfiguration(schema: AppSchema.schema, isStoredInMemoryOnly: true)
+        container = try ModelContainer(for: AppSchema.schema, configurations: [config])
+        context = ModelContext(container)
+    }
+
+    override func tearDown() async throws {
+        context = nil
+        container = nil
+    }
+
+    /// Project → one chapter → `count` scenes. Scenes listed in `approved` get an approved variant
+    /// (nil image path unless `imagePaths` provides one). Each scene has `dialogue` lines.
+    private func makeChapter(count: Int, approved: Set<Int>, hint: String? = "quarter",
+                             dialogue: [String] = ["Hello there", "General Kenobi"],
+                             narration: String? = "Meanwhile…",
+                             imagePaths: [Int: String] = [:]) -> (StoryProject, StoryChapter, [StoryScene]) {
+        let project = StoryProject(name: "Proj")
+        context.insert(project)
+        let chapter = StoryChapter(title: "Ch One", sortOrder: 0)
+        context.insert(chapter)
+        chapter.project = project
+        var scenes: [StoryScene] = []
+        for i in 0..<count {
+            let scene = StoryScene(title: "S\(i)", sortOrder: i)
+            context.insert(scene)
+            scene.chapter = chapter
+            scene.panelSizeHint = hint
+            scene.narratorText = narration
+            scene.dialogueLines = dialogue.enumerated().map {
+                DialogueLine(speakerCharacterId: nil, speakerName: $0.offset.isMultiple(of: 2) ? "Ann" : "Ben",
+                             text: $0.element, kind: .speech)
+            }
+            if approved.contains(i) {
+                let v = SceneVariant(prompt: "p", imagePath: imagePaths[i], isSelected: true, isApproved: true)
+                context.insert(v)
+                v.scene = scene
+                scene.isApproved = true
+            }
+            scenes.append(scene)
+        }
+        return (project, chapter, scenes)
+    }
+
+    private func makeVM(_ chapter: StoryChapter) -> ComicLayoutViewModel {
+        let vm = ComicLayoutViewModel(context: context)
+        vm.chapter = chapter
+        return vm
+    }
+
+    private func allPlacements(_ chapter: StoryChapter) -> [ComicPanelPlacement] {
+        chapter.sortedPages.flatMap(\.placements)
+    }
+
+    // MARK: - Auto-layout
+
+    func testAutoLayoutPlacesOnlyApproved() {
+        let (_, chapter, scenes) = makeChapter(count: 4, approved: [0, 1, 3])
+        let vm = makeVM(chapter)
+        XCTAssertEqual(vm.unplacedApprovedScenes.count, 3)
+
+        vm.autoLayoutChapter()
+
+        let placements = allPlacements(chapter)
+        XCTAssertEqual(placements.count, 3)
+        XCTAssertFalse(placements.contains { $0.sceneId == scenes[2].id })
+        XCTAssertEqual(vm.unplacedApprovedScenes.count, 0)
+        // Balloons planned from narration + dialogue.
+        XCTAssertTrue(placements.allSatisfy { $0.balloons.count == 3 })
+    }
+
+    func testAutoLayoutIsIdempotent() {
+        let (_, chapter, _) = makeChapter(count: 5, approved: [0, 1, 2, 3, 4])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let pages = chapter.pages.count
+        let placements = allPlacements(chapter).count
+        XCTAssertGreaterThan(pages, 0)
+
+        vm.autoLayoutChapter()
+
+        XCTAssertEqual(chapter.pages.count, pages)
+        XCTAssertEqual(allPlacements(chapter).count, placements)
+    }
+
+    func testAutoLayoutNeverDeletesUserPagesAndAppendsNewOnes() {
+        let (_, chapter, scenes) = makeChapter(count: 3, approved: [0, 1])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let firstPages = Set(chapter.pages.map(\.id))
+
+        // Approve a third scene later → new page appended, existing pages untouched.
+        let v = SceneVariant(prompt: "p", isSelected: true, isApproved: true)
+        context.insert(v)
+        v.scene = scenes[2]
+        scenes[2].isApproved = true
+        vm.autoLayoutChapter()
+
+        XCTAssertTrue(firstPages.isSubset(of: Set(chapter.pages.map(\.id))))
+        XCTAssertEqual(allPlacements(chapter).count, 3)
+        let orders = chapter.sortedPages.map(\.sortOrder)
+        XCTAssertEqual(orders, Array(0..<orders.count))
+    }
+
+    // MARK: - Balloons
+
+    func testRelayoutKeepsUserEditedBalloons() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let page = try XCTUnwrap(chapter.sortedPages.first)
+        let placement = try XCTUnwrap(page.placements.first)
+        let sorted = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(sorted.count, 3)
+        let edited = sorted[1]
+        let otherIds = Set(sorted.filter { $0.id != edited.id }.map(\.id))
+
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "X")
+        XCTAssertTrue(edited.userEdited)
+
+        vm.relayoutPage(page)
+
+        let after = placement.balloons
+        XCTAssertEqual(after.count, 3, "edited balloon replaces its planned counterpart, no duplicate")
+        XCTAssertTrue(after.contains { $0.id == edited.id && $0.text == "X" })
+        let regenerated = after.filter { $0.id != edited.id }
+        XCTAssertEqual(regenerated.count, 2)
+        XCTAssertTrue(regenerated.allSatisfy { !otherIds.contains($0.id) }, "unedited balloons are rebuilt")
+        XCTAssertEqual(Set(regenerated.map(\.text)), ["Meanwhile…", "General Kenobi"])
+    }
+
+    func testUpdateBalloonFrameAndTailMarksEdited() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let b = try XCTUnwrap(allPlacements(chapter).first?.balloons.first)
+        vm.updateBalloon(b, frame: CGRect(x: 0.2, y: 0.3, width: 0.4, height: 0.1), tail: CGPoint(x: 0.5, y: 0.9), text: nil)
+        XCTAssertTrue(b.userEdited)
+        XCTAssertEqual(b.x, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(b.y, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(b.width, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(b.height, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(b.tailX, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(b.tailY, 0.9, accuracy: 1e-9)
+    }
+
+    func testSceneDialogueChangeUpdatesOnlyUneditedBalloons() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let first = try XCTUnwrap(placement.balloons.sorted { $0.sortOrder < $1.sortOrder }.first)
+        vm.updateBalloon(first, frame: nil, tail: nil, text: "Mine")
+
+        scenes[0].dialogueLines = [
+            DialogueLine(speakerCharacterId: nil, speakerName: "Ann", text: "New A", kind: .speech),
+            DialogueLine(speakerCharacterId: nil, speakerName: "Ben", text: "New B", kind: .shout)
+        ]
+        vm.sceneDidChange(scenes[0])
+
+        let texts = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }.map(\.text)
+        XCTAssertEqual(texts, ["Mine", "New B"])
+        XCTAssertEqual(placement.balloons.first { $0.text == "New B" }?.kind, .shout)
+    }
+
+    func testUnapproveRemovesPlacement() {
+        let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        XCTAssertEqual(allPlacements(chapter).count, 2)
+
+        scenes[1].approvedVariant?.isApproved = false
+        scenes[1].isApproved = false
+        vm.sceneDidChange(scenes[1])
+
+        let placements = allPlacements(chapter)
+        XCTAssertEqual(placements.count, 1)
+        XCTAssertFalse(placements.contains { $0.sceneId == scenes[1].id })
+        XCTAssertFalse(vm.unplacedApprovedScenes.contains { $0.id == scenes[1].id })
+    }
+
+    func testStoryStudioApprovalAndEditsNotifyComicLayout() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0])
+        let comic = makeVM(chapter)
+        comic.autoLayoutChapter()
+        XCTAssertEqual(allPlacements(chapter).count, 1)
+
+        let studio = StoryStudioViewModel()
+        studio.setModelContext(context)
+        var notified: [UUID] = []
+        studio.onSceneChanged = { scene in
+            notified.append(scene.id)
+            comic.sceneDidChange(scene)
+        }
+        studio.selectedScene = scenes[0]
+        let variant = try XCTUnwrap(scenes[0].approvedVariant)
+
+        studio.sceneContentChanged(scenes[0])
+        studio.unapproveVariant(variant)
+        XCTAssertEqual(allPlacements(chapter).count, 0, "unapprove removes the placement")
+        studio.approveVariant(variant)
+        XCTAssertEqual(notified, [scenes[0].id, scenes[0].id, scenes[0].id])
+        XCTAssertEqual(comic.unplacedApprovedScenes.map(\.id), [scenes[0].id])
+    }
+
+    // MARK: - Template / placement editing
+
+    func testSetTemplateWithFewerSlotsReturnsScenesToTray() throws {
+        let (_, chapter, _) = makeChapter(count: 4, approved: [0, 1, 2, 3])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let page = try XCTUnwrap(chapter.sortedPages.max { $0.placements.count < $1.placements.count })
+        let before = page.placements.count
+        XCTAssertGreaterThanOrEqual(before, 2)
+        XCTAssertEqual(vm.unplacedApprovedScenes.count, 0)
+
+        vm.setTemplate("splash", for: page)
+
+        XCTAssertEqual(page.templateId, "splash")
+        XCTAssertEqual(page.placements.count, 1)
+        XCTAssertEqual(page.placements.first?.slotIndex, 0)
+        XCTAssertEqual(vm.unplacedApprovedScenes.count, before - 1)
+    }
+
+    func testPlaceFromTraySwapsOccupantBackToTray() throws {
+        let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1], hint: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        // hint nil = full → one splash page per scene.
+        XCTAssertEqual(chapter.pages.count, 2)
+        let page0 = chapter.sortedPages[0]
+        vm.setTemplate("stack2", for: page0)
+        let page1 = chapter.sortedPages[1]
+        vm.deletePage(page1)
+        XCTAssertEqual(vm.unplacedApprovedScenes.map(\.id), [scenes[1].id])
+
+        // Place scene 1 into page0's occupied slot 0 → scene 0 returns to the tray.
+        vm.place(sceneId: scenes[1].id, on: page0, slot: 0)
+        XCTAssertEqual(page0.placements.first { $0.slotIndex == 0 }?.sceneId, scenes[1].id)
+        XCTAssertEqual(vm.unplacedApprovedScenes.map(\.id), [scenes[0].id])
+
+        // Place scene 0 into empty slot 1, then move scene 1 onto slot 1 → swap.
+        vm.place(sceneId: scenes[0].id, on: page0, slot: 1)
+        vm.place(sceneId: scenes[1].id, on: page0, slot: 1)
+        XCTAssertEqual(page0.placements.first { $0.slotIndex == 1 }?.sceneId, scenes[1].id)
+        XCTAssertEqual(page0.placements.first { $0.slotIndex == 0 }?.sceneId, scenes[0].id)
+        XCTAssertEqual(page0.placements.count, 2)
+    }
+
+    func testStalePlacementSkippedAndCleanedUp() throws {
+        let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1], hint: "quarter")
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let page = try XCTUnwrap(chapter.sortedPages.first { $0.placements.count == 2 })
+
+        // Delete scene 1 (as StoryStudioViewModel.deleteScene does).
+        chapter.scenes.removeAll { $0.id == scenes[1].id }
+        context.delete(scenes[1])
+
+        XCTAssertEqual(vm.renderable(page).panels.count, 1)
+        vm.relayoutPage(page)
+        XCTAssertEqual(page.placements.count, 1)
+    }
+
+    // MARK: - Rendering
+
+    func testRTLProjectMirrorsRenderableSlots() throws {
+        let (project, chapter, _) = makeChapter(count: 2, approved: [0, 1])
+        let vm = makeVM(chapter)
+        let page = try XCTUnwrap(vm.addPage(templateId: "grid2x2"))
+        vm.place(sceneId: chapter.sortedScenes[0].id, on: page, slot: 0)
+        vm.place(sceneId: chapter.sortedScenes[1].id, on: page, slot: 1)
+
+        let ltr = vm.renderable(page)
+        project.comicReadingRTL = true
+        let rtl = vm.renderable(page)
+
+        XCTAssertEqual(ltr.panels.count, 2)
+        XCTAssertEqual(rtl.panels.count, 2)
+        let w = ltr.pageSize.width
+        for (a, b) in zip(ltr.panels, rtl.panels) {
+            XCTAssertEqual(b.slot.minX, w - a.slot.maxX, accuracy: 0.001)
+            XCTAssertEqual(b.slot.minY, a.slot.minY, accuracy: 0.001)
+        }
+        // First reading-order panel sits on the right in RTL.
+        XCTAssertGreaterThan(rtl.panels[0].slot.minX, rtl.panels[1].slot.minX)
+        XCTAssertEqual(ltr.pageSize, ComicPageRenderer.pageSize(for: project))
+    }
+
+    // MARK: - Export helpers
+
+    func testDefaultExportFileNames() {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        XCTAssertEqual(vm.defaultFileName(format: .pdf, scope: .chapter), "Proj - Ch One.pdf")
+        XCTAssertEqual(vm.defaultFileName(format: .cbz, scope: .project), "Proj.cbz")
+    }
+
+    func testExportMetadata() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        chapter.sortOrder = 2
+        let vm = makeVM(chapter)
+        let chapterMeta = try XCTUnwrap(vm.exportMetadata(scope: .chapter, pageCount: 4))
+        XCTAssertEqual(chapterMeta.title, "Ch One")
+        XCTAssertEqual(chapterMeta.series, "Proj")
+        XCTAssertEqual(chapterMeta.number, 3)
+        XCTAssertEqual(chapterMeta.pageCount, 4)
+        let projectMeta = try XCTUnwrap(vm.exportMetadata(scope: .project, pageCount: 1))
+        XCTAssertEqual(projectMeta.title, "Proj")
+        XCTAssertNil(projectMeta.number)
+    }
+
+    func testEndToEndExportProducesValidCBZAndPDF() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-e2e-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var paths: [Int: String] = [:]
+        for i in 0..<3 {
+            let url = dir.appendingPathComponent("panel\(i).png")
+            try writePNG(gray: 0.2 + 0.2 * CGFloat(i), width: 64, height: 48, to: url)
+            paths[i] = url.path
+        }
+        let (_, chapter, _) = makeChapter(count: 3, approved: [0, 1, 2], hint: nil, imagePaths: paths)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        // hint nil = full → splash page per scene.
+        XCTAssertEqual(chapter.pages.count, 3)
+
+        let pages = vm.exportPages(scope: .chapter)
+        XCTAssertEqual(pages.count, 3)
+        XCTAssertTrue(pages.allSatisfy { $0.panels.count == 1 && $0.panels[0].image != nil },
+                      "approved images load from variant.imagePath")
+
+        let cbz = try await vm.makeExportData(format: .cbz, scope: .chapter)
+        let names = zipEntryNames(cbz)
+        XCTAssertEqual(names, ["ComicInfo.xml", "0001.jpg", "0002.jpg", "0003.jpg"])
+
+        let pdf = try await vm.makeExportData(format: .pdf, scope: .project)
+        let provider = try XCTUnwrap(CGDataProvider(data: pdf as CFData))
+        let doc = try XCTUnwrap(CGPDFDocument(provider))
+        XCTAssertEqual(doc.numberOfPages, 3)
+    }
+
+    func testExportWithNoPagesThrows() async {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [])
+        let vm = makeVM(chapter)
+        do {
+            _ = try await vm.makeExportData(format: .pdf, scope: .chapter)
+            XCTFail("expected error")
+        } catch {
+            XCTAssertEqual(error as? ComicLayoutError, .nothingToExport)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func writePNG(gray: CGFloat, width: Int, height: Int, to url: URL) throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(gray: gray, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try XCTUnwrap(ctx.makeImage())
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    /// Entry names from the ZIP central directory.
+    private func zipEntryNames(_ d: Data) -> [String] {
+        func u16(_ o: Int) -> Int { Int(d[d.startIndex + o]) | Int(d[d.startIndex + o + 1]) << 8 }
+        func u32(_ o: Int) -> Int { u16(o) | u16(o + 2) << 16 }
+        let sig: [UInt8] = [0x50, 0x4B, 0x05, 0x06]
+        guard d.count >= 22,
+              let eocd = stride(from: d.count - 22, through: 0, by: -1)
+                .first(where: { Array(d[(d.startIndex + $0)..<(d.startIndex + $0 + 4)]) == sig }) else { return [] }
+        var o = u32(eocd + 16)
+        var names: [String] = []
+        for _ in 0..<u16(eocd + 10) {
+            guard u32(o) == 0x02014B50 else { return names }
+            let n = u16(o + 28), e = u16(o + 30), c = u16(o + 32)
+            names.append(String(decoding: d[(d.startIndex + o + 46)..<(d.startIndex + o + 46 + n)], as: UTF8.self))
+            o += 46 + n + e + c
+        }
+        return names
+    }
+}

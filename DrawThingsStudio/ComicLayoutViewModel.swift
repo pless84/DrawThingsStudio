@@ -1,0 +1,551 @@
+//
+//  ComicLayoutViewModel.swift
+//  DrawThingsStudio
+//
+//  State and editing operations for the Story Studio "Comic" mode: auto-layout of approved scenes
+//  onto page templates, balloon planning/editing, the unplaced tray, and PDF/CBZ export.
+//
+
+import AppKit
+import Combine
+import CoreGraphics
+import Foundation
+import ImageIO
+import OSLog
+import SwiftData
+import UniformTypeIdentifiers
+
+nonisolated enum ExportFormat: String, CaseIterable, Sendable {
+    case pdf, cbz
+
+    var fileExtension: String { rawValue }
+}
+
+nonisolated enum ExportScope: String, CaseIterable, Sendable {
+    case chapter, project
+}
+
+enum ComicLayoutError: LocalizedError, Equatable {
+    case noProject
+    case nothingToExport
+
+    var errorDescription: String? {
+        switch self {
+        case .noProject: return "No comic project is selected."
+        case .nothingToExport: return "There are no comic pages to export. Run Auto-layout first."
+        }
+    }
+}
+
+@MainActor
+final class ComicLayoutViewModel: ObservableObject {
+
+    static let exportFolderBookmarkKey = "dts.comicExportFolderBookmark"
+    static let defaultTemplateId = "grid2x2"
+
+    private let logger = Logger(subsystem: "com.drawthingsstudio", category: "comic-layout")
+    private let context: ModelContext
+
+    @Published var chapter: StoryChapter? {
+        didSet {
+            guard oldValue?.id != chapter?.id else { return }
+            selectedPage = chapter?.sortedPages.first
+            selectedPlacement = nil
+            selectedBalloon = nil
+        }
+    }
+    @Published var selectedPage: ComicPage?
+    @Published var selectedPlacement: ComicPanelPlacement?
+    @Published var selectedBalloon: ComicBalloon?
+    @Published var isExporting = false
+
+    /// Decoded panel images keyed by variant id (keeps the Canvas preview fast).
+    private var imageCache: [UUID: CGImage] = [:]
+    /// Variant ids whose image could not be loaded (avoids re-reading the disk every frame).
+    private var missingImages: Set<UUID> = []
+
+    init(context: ModelContext) {
+        self.context = context
+    }
+
+    // MARK: - Derived state
+
+    var project: StoryProject? { chapter?.project }
+
+    /// Approved scenes of the chapter that are not on any page, in story order (the tray).
+    var unplacedApprovedScenes: [StoryScene] {
+        guard let chapter else { return [] }
+        let placed = placedSceneIds(in: chapter)
+        return chapter.sortedScenes.filter { $0.isApproved && !placed.contains($0.id) }
+    }
+
+    /// Scenes of the chapter that are not approved yet (shown greyed out in the tray).
+    var unapprovedScenes: [StoryScene] {
+        chapter?.sortedScenes.filter { !$0.isApproved } ?? []
+    }
+
+    func scene(id: UUID) -> StoryScene? {
+        chapter?.scenes.first { $0.id == id }
+    }
+
+    private func placedSceneIds(in chapter: StoryChapter) -> Set<UUID> {
+        Set(chapter.pages.flatMap(\.placements).map(\.sceneId))
+    }
+
+    private func rtl(_ chapter: StoryChapter?) -> Bool {
+        chapter?.project?.comicReadingRTL ?? false
+    }
+
+    // MARK: - Geometry
+
+    func pageSize(for page: ComicPage) -> CGSize {
+        if let project = page.chapter?.project ?? project {
+            return ComicPageRenderer.pageSize(for: project)
+        }
+        return ComicPageRenderer.pageSize(inches: CGSize(width: 6.625, height: 10.25))
+    }
+
+    /// Every slot of the page's template in page points (including empty ones), reading order.
+    func slotRects(for page: ComicPage) -> [CGRect] {
+        ComicTemplates.pageRects(for: ComicTemplates.template(id: page.templateId),
+                                 pageSize: pageSize(for: page),
+                                 rtl: rtl(page.chapter ?? chapter))
+    }
+
+    // MARK: - Pages
+
+    @discardableResult
+    func addPage(templateId: String = ComicLayoutViewModel.defaultTemplateId) -> ComicPage? {
+        guard let chapter else { return nil }
+        let page = ComicPage(sortOrder: (chapter.pages.map(\.sortOrder).max() ?? -1) + 1,
+                             templateId: templateId)
+        context.insert(page)
+        attach(page, to: chapter)
+        selectedPage = page
+        return page
+    }
+
+    /// Deletes the page; its scenes return to the tray.
+    func deletePage(_ page: ComicPage) {
+        guard let chapter = page.chapter ?? chapter else { return }
+        if selectedPage?.id == page.id { selectedPage = nil }
+        if let p = selectedPlacement, page.placements.contains(where: { $0.id == p.id }) { clearPlacementSelection() }
+        chapter.pages.removeAll { $0.id == page.id }
+        context.delete(page)
+        renumberPages(chapter)
+        if selectedPage == nil { selectedPage = chapter.sortedPages.first }
+    }
+
+    /// Moves a page by `offset` positions in reading order.
+    func movePage(_ page: ComicPage, by offset: Int) {
+        guard let chapter = page.chapter ?? chapter else { return }
+        var pages = chapter.sortedPages
+        guard let from = pages.firstIndex(where: { $0.id == page.id }) else { return }
+        let to = min(max(from + offset, 0), pages.count - 1)
+        guard to != from else { return }
+        pages.insert(pages.remove(at: from), at: to)
+        for (i, p) in pages.enumerated() { p.sortOrder = i }
+        objectWillChange.send()
+    }
+
+    private func renumberPages(_ chapter: StoryChapter) {
+        for (i, p) in chapter.sortedPages.enumerated() { p.sortOrder = i }
+    }
+
+    // MARK: - Auto-layout
+
+    /// Creates pages for approved scenes that are not placed yet, appended after existing pages.
+    /// Never deletes user pages; removes placements whose scene was deleted or unapproved.
+    func autoLayoutChapter() {
+        guard let chapter else { return }
+        for page in chapter.pages { removeStalePlacements(on: page) }
+
+        let scenes = unplacedApprovedScenes
+        guard !scenes.isEmpty else { return }
+        let pageAspect = project.map { PanelSizing.pageAspect(for: $0) } ?? 6.625 / 10.25
+        let inputs = scenes.map { scene in
+            LayoutInputPanel(sceneId: scene.id, hint: scene.panelSizeHint,
+                             imageAspect: imageAspect(for: scene, pageAspect: pageAspect))
+        }
+        let plan = ComicAutoLayout.planPages(inputs, pageAspect: pageAspect)
+        var nextOrder = (chapter.pages.map(\.sortOrder).max() ?? -1) + 1
+        var firstNew: ComicPage?
+        for planned in plan {
+            let page = ComicPage(sortOrder: nextOrder, templateId: planned.templateId)
+            nextOrder += 1
+            context.insert(page)
+            attach(page, to: chapter)
+            for (slot, sceneId) in planned.sceneIds.enumerated() {
+                guard let scene = scene(id: sceneId) else { continue }
+                createPlacement(for: scene, on: page, slot: slot)
+            }
+            firstNew = firstNew ?? page
+        }
+        if selectedPage == nil { selectedPage = firstNew }
+        logger.info("Auto-layout created \(plan.count) page(s)")
+    }
+
+    /// Re-plans the page's balloons (user-edited balloons are kept) and drops stale placements.
+    func relayoutPage(_ page: ComicPage) {
+        removeStalePlacements(on: page)
+        for placement in page.placements {
+            guard let scene = scene(id: placement.sceneId, page: page) else { continue }
+            rebuildBalloons(placement, scene: scene)
+        }
+        objectWillChange.send()
+    }
+
+    // MARK: - Templates & placement
+
+    /// Placements beyond the new template's slot count return to the tray; empty slots stay empty.
+    func setTemplate(_ templateId: String, for page: ComicPage) {
+        page.templateId = templateId
+        let count = ComicTemplates.template(id: templateId).slots.count
+        for p in page.placements where p.slotIndex >= count || p.slotIndex < 0 {
+            deletePlacement(p)
+        }
+        objectWillChange.send()
+    }
+
+    /// Puts the scene into `slot` of `page`. If the slot is occupied, the occupant swaps into the
+    /// scene's previous slot, or returns to the tray when the scene came from the tray.
+    func place(sceneId: UUID, on page: ComicPage, slot: Int) {
+        guard slot >= 0, slot < ComicTemplates.template(id: page.templateId).slots.count,
+              let scene = scene(id: sceneId, page: page) else { return }
+        let existing = placement(forScene: sceneId, chapter: page.chapter ?? chapter)
+        let occupant = page.placements.first { $0.slotIndex == slot }
+        if let existing, let occupant, existing.id == occupant.id { return }
+
+        if let occupant {
+            if let existing, let fromPage = existing.page {
+                let fromSlot = existing.slotIndex
+                move(occupant, to: fromPage, slot: fromSlot)
+            } else {
+                deletePlacement(occupant)
+            }
+        }
+        if let existing {
+            move(existing, to: page, slot: slot)
+        } else {
+            createPlacement(for: scene, on: page, slot: slot)
+        }
+        objectWillChange.send()
+    }
+
+    /// Removes a placement from its page; the scene returns to the tray.
+    func removePlacement(_ placement: ComicPanelPlacement) {
+        deletePlacement(placement)
+        objectWillChange.send()
+    }
+
+    func updateCrop(_ placement: ComicPanelPlacement, zoom: Double? = nil, offset: CGPoint? = nil) {
+        if let zoom { placement.cropZoom = min(max(zoom, 1), 4) }
+        if let offset {
+            placement.cropOffsetX = Double(min(max(offset.x, -1), 1))
+            placement.cropOffsetY = Double(min(max(offset.y, -1), 1))
+        }
+        objectWillChange.send()
+    }
+
+    /// Crop offset after panning by `delta` page points from `start` (normalized), using the
+    /// renderer's aspect-fill math. An axis with no overflow cannot pan.
+    func pannedOffset(_ placement: ComicPanelPlacement, from start: CGPoint, delta: CGSize, slot: CGRect) -> CGPoint {
+        guard let scene = scene(id: placement.sceneId, page: placement.page),
+              let image = image(for: scene) else { return start }
+        let r = ComicPageRenderer.imageRect(imageSize: CGSize(width: image.width, height: image.height),
+                                            slot: slot, zoom: placement.cropZoom, offset: .zero)
+        let overflowX = r.width - slot.width, overflowY = r.height - slot.height
+        let dx = overflowX > 0.5 ? 2 * delta.width / overflowX : 0
+        let dy = overflowY > 0.5 ? 2 * delta.height / overflowY : 0
+        return CGPoint(x: min(max(start.x + dx, -1), 1), y: min(max(start.y + dy, -1), 1))
+    }
+
+    func selectPlacement(_ placement: ComicPanelPlacement?) {
+        selectedPlacement = placement
+        if let b = selectedBalloon, b.placement?.id != placement?.id { selectedBalloon = nil }
+    }
+
+    private func clearPlacementSelection() {
+        selectedPlacement = nil
+        selectedBalloon = nil
+    }
+
+    // MARK: - Balloons
+
+    /// Applies user edits to a balloon and marks it `userEdited` (never touched automatically again).
+    /// `frame`/`tail` are normalized within the panel.
+    func updateBalloon(_ b: ComicBalloon, frame: CGRect?, tail: CGPoint?, text: String?) {
+        if let frame {
+            b.x = Double(frame.minX); b.y = Double(frame.minY)
+            b.width = Double(max(frame.width, 0.05)); b.height = Double(max(frame.height, 0.04))
+        }
+        if let tail { b.tailX = Double(tail.x); b.tailY = Double(tail.y) }
+        if let text { b.text = text }
+        b.userEdited = true
+        objectWillChange.send()
+    }
+
+    func setBalloonKind(_ b: ComicBalloon, kind: BalloonKind) {
+        b.kind = kind
+        b.userEdited = true
+        objectWillChange.send()
+    }
+
+    /// Adds a user balloon (already `userEdited`) to the placement.
+    @discardableResult
+    func addBalloon(to placement: ComicPanelPlacement, kind: BalloonKind = .speech) -> ComicBalloon {
+        let order = max(1000, (placement.balloons.map(\.sortOrder).max() ?? 0) + 1)
+        let b = ComicBalloon(kind: kind, text: kind == .caption ? "Caption" : "…",
+                             x: 0.3, y: 0.3, width: 0.4, height: 0.12, tailX: 0.5, tailY: 0.7,
+                             userEdited: true, sortOrder: order)
+        context.insert(b)
+        attach(b, to: placement)
+        selectedBalloon = b
+        objectWillChange.send()
+        return b
+    }
+
+    func deleteBalloon(_ b: ComicBalloon) {
+        if selectedBalloon?.id == b.id { selectedBalloon = nil }
+        b.placement?.balloons.removeAll { $0.id == b.id }
+        context.delete(b)
+        objectWillChange.send()
+    }
+
+    /// Called when a scene's dialogue/narration or approval changed. Unapproved scenes leave their
+    /// pages; approved ones get their non-user-edited balloons rebuilt.
+    func sceneDidChange(_ scene: StoryScene) {
+        guard let chapter = scene.chapter else { return }
+        let placements = chapter.pages.flatMap(\.placements).filter { $0.sceneId == scene.id }
+        if scene.isApproved {
+            for p in placements { rebuildBalloons(p, scene: scene) }
+        } else {
+            for p in placements { deletePlacement(p) }
+        }
+        for v in scene.variants { forgetImage(v.id) }
+        objectWillChange.send()
+    }
+
+    // MARK: - Rendering
+
+    func renderable(_ page: ComicPage) -> RenderablePage {
+        let size = pageSize(for: page)
+        let rects = slotRects(for: page)
+        let panels: [RenderablePanel] = page.placements
+            .sorted { $0.slotIndex < $1.slotIndex }
+            .compactMap { p in
+                guard p.slotIndex >= 0, p.slotIndex < rects.count,
+                      let scene = scene(id: p.sceneId, page: page) else { return nil }
+                return RenderablePanel(
+                    slot: rects[p.slotIndex],
+                    image: image(for: scene),
+                    cropZoom: p.cropZoom,
+                    cropOffset: CGPoint(x: p.cropOffsetX, y: p.cropOffsetY),
+                    balloons: p.balloons.sorted { $0.sortOrder < $1.sortOrder }.map(renderableBalloon))
+            }
+        return RenderablePage(pageSize: size, panels: panels)
+    }
+
+    func renderableBalloon(_ b: ComicBalloon) -> RenderableBalloon {
+        RenderableBalloon(kind: b.kind, text: b.text,
+                          frame: CGRect(x: b.x, y: b.y, width: b.width, height: b.height),
+                          tail: CGPoint(x: b.tailX, y: b.tailY))
+    }
+
+    /// Approved variant image (decoded once per variant). nil → renderer draws a placeholder.
+    func image(for scene: StoryScene) -> CGImage? {
+        guard let variant = scene.approvedVariant else { return nil }
+        if let cached = imageCache[variant.id] { return cached }
+        if missingImages.contains(variant.id) { return nil }
+        var source: CGImageSource?
+        if let path = variant.imagePath {
+            source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
+        } else if let data = variant.imageData {
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        }
+        guard let source, let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            missingImages.insert(variant.id)
+            return nil
+        }
+        imageCache[variant.id] = image
+        return image
+    }
+
+    private func forgetImage(_ variantId: UUID) {
+        imageCache[variantId] = nil
+        missingImages.remove(variantId)
+    }
+
+    private func imageAspect(for scene: StoryScene, pageAspect: Double) -> Double {
+        if let image = image(for: scene), image.height > 0 {
+            return Double(image.width) / Double(image.height)
+        }
+        return PanelSizing.aspect(forHint: scene.panelSizeHint, pageAspect: pageAspect)
+    }
+
+    // MARK: - Export
+
+    /// Pages for the scope: the current chapter, or every chapter of the project in order.
+    func exportPages(scope: ExportScope) -> [RenderablePage] {
+        switch scope {
+        case .chapter:
+            return chapter?.sortedPages.map(renderable) ?? []
+        case .project:
+            return project?.sortedChapters.flatMap(\.sortedPages).map(renderable) ?? []
+        }
+    }
+
+    func exportMetadata(scope: ExportScope, pageCount: Int) -> ComicExportMetadata? {
+        guard let project else { return nil }
+        let isChapter = scope == .chapter && chapter != nil
+        return ComicExportMetadata(
+            title: isChapter ? (chapter?.title ?? project.name) : project.name,
+            series: project.name,
+            number: isChapter ? (chapter?.sortOrder).map { $0 + 1 } : nil,
+            rtl: project.comicReadingRTL,
+            pageCount: pageCount)
+    }
+
+    func defaultFileName(format: ExportFormat, scope: ExportScope) -> String {
+        let projectName = project?.name ?? "Comic"
+        var base = projectName
+        if scope == .chapter, let title = chapter?.title { base = "\(projectName) - \(title)" }
+        let safe = base.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return "\(safe).\(format.fileExtension)"
+    }
+
+    /// Builds renderable pages here (reads SwiftData) and renders/encodes them off the main actor.
+    func makeExportData(format: ExportFormat, scope: ExportScope) async throws -> Data {
+        guard let project else { throw ComicLayoutError.noProject }
+        let pages = exportPages(scope: scope)
+        guard !pages.isEmpty else { throw ComicLayoutError.nothingToExport }
+        guard let metadata = exportMetadata(scope: scope, pageCount: pages.count) else {
+            throw ComicLayoutError.noProject
+        }
+        let dpi = max(72, project.comicDPI)
+        let title = project.name
+        return try await Task.detached(priority: .userInitiated) {
+            switch format {
+            case .pdf: return ComicExporter.pdfData(pages: pages, title: title)
+            case .cbz: return try ComicExporter.cbzData(pages: pages, metadata: metadata, dpi: dpi)
+            }
+        }.value
+    }
+
+    /// Renders the scope, asks for a destination with NSSavePanel and writes the file.
+    /// Cancelling the save panel returns without error.
+    func export(format: ExportFormat, scope: ExportScope) async throws {
+        guard !isExporting else { return }
+        isExporting = true
+        defer { isExporting = false }
+
+        let data = try await makeExportData(format: format, scope: scope)
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format == .pdf ? .pdf : (UTType(filenameExtension: "cbz") ?? .zip)]
+        panel.nameFieldStringValue = defaultFileName(format: format, scope: scope)
+        panel.canCreateDirectories = true
+        if let folder = restoreExportFolder() { panel.directoryURL = folder }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        try data.write(to: url, options: .atomic)
+        saveExportFolder(url.deletingLastPathComponent())
+        logger.info("Exported \(format.rawValue) (\(data.count) bytes)")
+    }
+
+    private func saveExportFolder(_ folder: URL) {
+        let data = (try? folder.bookmarkData(options: .withSecurityScope,
+                                             includingResourceValuesForKeys: nil, relativeTo: nil))
+            ?? (try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil))
+        guard let data else { return }
+        UserDefaults.standard.set(data, forKey: Self.exportFolderBookmarkKey)
+    }
+
+    private func restoreExportFolder() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: Self.exportFolderBookmarkKey) else { return nil }
+        var isStale = false
+        if let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope,
+                              relativeTo: nil, bookmarkDataIsStale: &isStale) {
+            return url
+        }
+        return try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
+    }
+
+    // MARK: - Internals
+
+    private func scene(id: UUID, page: ComicPage?) -> StoryScene? {
+        (page?.chapter ?? chapter)?.scenes.first { $0.id == id }
+    }
+
+    private func placement(forScene id: UUID, chapter: StoryChapter?) -> ComicPanelPlacement? {
+        chapter?.pages.flatMap(\.placements).first { $0.sceneId == id }
+    }
+
+    /// Placements whose scene no longer exists, or is no longer approved, are deleted.
+    private func removeStalePlacements(on page: ComicPage) {
+        for p in page.placements {
+            let scene = scene(id: p.sceneId, page: page)
+            if scene == nil || scene?.isApproved == false { deletePlacement(p) }
+        }
+    }
+
+    private func createPlacement(for scene: StoryScene, on page: ComicPage, slot: Int) {
+        let placement = ComicPanelPlacement(slotIndex: slot, sceneId: scene.id)
+        context.insert(placement)
+        attach(placement, to: page)
+        rebuildBalloons(placement, scene: scene)
+    }
+
+    private func deletePlacement(_ p: ComicPanelPlacement) {
+        if selectedPlacement?.id == p.id { clearPlacementSelection() }
+        if let b = selectedBalloon, p.balloons.contains(where: { $0.id == b.id }) { selectedBalloon = nil }
+        p.page?.placements.removeAll { $0.id == p.id }
+        context.delete(p)
+    }
+
+    private func move(_ p: ComicPanelPlacement, to page: ComicPage, slot: Int) {
+        if let old = p.page, old.id != page.id {
+            old.placements.removeAll { $0.id == p.id }
+            attach(p, to: page)
+        }
+        p.slotIndex = slot
+    }
+
+    /// Replaces non-user-edited balloons with freshly planned ones. A user-edited balloon keeps
+    /// its planned index (`sortOrder`), so its planned counterpart is not recreated.
+    private func rebuildBalloons(_ placement: ComicPanelPlacement, scene: StoryScene) {
+        let planned = ComicAutoLayout.planBalloons(narration: scene.narratorText,
+                                                   dialogue: scene.dialogueLines,
+                                                   rtl: rtl(placement.page?.chapter ?? chapter))
+        let stale = placement.balloons.filter { !$0.userEdited }
+        if let b = selectedBalloon, stale.contains(where: { $0.id == b.id }) { selectedBalloon = nil }
+        placement.balloons.removeAll { !$0.userEdited }
+        stale.forEach { context.delete($0) }
+        let keptOrders = Set(placement.balloons.map(\.sortOrder))
+        for (i, pb) in planned.enumerated() where !keptOrders.contains(i) {
+            let b = ComicBalloon(kind: pb.kind, text: pb.text, speakerName: pb.speakerName,
+                                 x: Double(pb.frame.minX), y: Double(pb.frame.minY),
+                                 width: Double(pb.frame.width), height: Double(pb.frame.height),
+                                 tailX: Double(pb.tail.x), tailY: Double(pb.tail.y),
+                                 userEdited: false, sortOrder: i)
+            context.insert(b)
+            attach(b, to: placement)
+        }
+    }
+
+    // Insert-before-relate is done by callers; these keep both sides of the inverse in step.
+    private func attach(_ page: ComicPage, to chapter: StoryChapter) {
+        page.chapter = chapter
+        if !chapter.pages.contains(where: { $0.id == page.id }) { chapter.pages.append(page) }
+    }
+
+    private func attach(_ p: ComicPanelPlacement, to page: ComicPage) {
+        p.page = page
+        if !page.placements.contains(where: { $0.id == p.id }) { page.placements.append(p) }
+    }
+
+    private func attach(_ b: ComicBalloon, to placement: ComicPanelPlacement) {
+        b.placement = placement
+        if !placement.balloons.contains(where: { $0.id == b.id }) { placement.balloons.append(b) }
+    }
+}

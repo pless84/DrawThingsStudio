@@ -57,6 +57,11 @@ final class StoryStudioViewModel: ObservableObject {
     private var generationTask: Task<Void, Never>?
     private var modelContext: ModelContext?
 
+    /// Comic-layout hook: called after a scene's dialogue/narration edits and on approve/unapprove
+    /// so the Comic tab can rebuild balloons or drop the scene's placement. Kept as a closure to
+    /// avoid coupling this view model to `ComicLayoutViewModel`.
+    var onSceneChanged: ((StoryScene) -> Void)?
+
     // MARK: - Setup
 
     func setModelContext(_ context: ModelContext) {
@@ -544,7 +549,11 @@ final class StoryStudioViewModel: ObservableObject {
     func deleteVariant(_ variant: SceneVariant) {
         guard let context = modelContext, let scene = selectedScene else { return }
         let wasSelected = variant.isSelected
+        let wasApproved = variant.isApproved
         scene.variants.removeAll { $0.id == variant.id }
+        if wasApproved {
+            scene.isApproved = scene.variants.contains(where: { $0.isApproved })
+        }
 
         if wasSelected, let first = scene.variants.first {
             first.isSelected = true
@@ -554,6 +563,7 @@ final class StoryStudioViewModel: ObservableObject {
         }
         selectedProject?.modifiedAt = Date()
         context.delete(variant)
+        if wasApproved { onSceneChanged?(scene) }
     }
 
     /// Load image data for a variant from its file path (preferred) or legacy imageData blob.
@@ -582,6 +592,7 @@ final class StoryStudioViewModel: ObservableObject {
         variant.isApproved = true
         scene.isApproved = true
         selectedProject?.modifiedAt = Date()
+        onSceneChanged?(scene)
     }
 
     func unapproveVariant(_ variant: SceneVariant) {
@@ -589,6 +600,12 @@ final class StoryStudioViewModel: ObservableObject {
         variant.isApproved = false
         scene.isApproved = scene.variants.contains(where: { $0.isApproved })
         selectedProject?.modifiedAt = Date()
+        onSceneChanged?(scene)
+    }
+
+    /// Called by the scene editor after dialogue or narration edits.
+    func sceneContentChanged(_ scene: StoryScene) {
+        onSceneChanged?(scene)
     }
 
     // MARK: - Reference Image Handling
