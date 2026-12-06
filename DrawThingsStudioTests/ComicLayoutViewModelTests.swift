@@ -294,20 +294,65 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertNil(vm.livePlacement(id: id))
     }
 
-    func testUnapproveRemovesPlacement() {
+    func testUnapproveKeepsPlacementAndEditedBalloons() throws {
         let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1])
         let vm = makeVM(chapter)
         vm.autoLayoutChapter()
         XCTAssertEqual(allPlacements(chapter).count, 2)
+        let placement = try XCTUnwrap(allPlacements(chapter).first { $0.sceneId == scenes[1].id })
+        vm.updateCrop(placement, zoom: 2, offset: CGPoint(x: 0.5, y: -0.25))
+        let balloon = try XCTUnwrap(placement.balloons.first { $0.sourceRole == ComicLayoutViewModel.dialogueRole })
+        vm.updateBalloon(balloon, frame: CGRect(x: 0.6, y: 0.6, width: 0.3, height: 0.1), tail: nil, text: "Edited!")
 
         scenes[1].approvedVariant?.isApproved = false
         scenes[1].isApproved = false
         vm.sceneDidChange(scenes[1])
 
-        let placements = allPlacements(chapter)
-        XCTAssertEqual(placements.count, 1)
-        XCTAssertFalse(placements.contains { $0.sceneId == scenes[1].id })
+        let kept = try XCTUnwrap(allPlacements(chapter).first { $0.sceneId == scenes[1].id })
+        XCTAssertEqual(kept.id, placement.id)
+        XCTAssertEqual(allPlacements(chapter).count, 2)
+        XCTAssertEqual(kept.cropZoom, 2)
+        XCTAssertEqual(kept.cropOffsetX, 0.5)
+        XCTAssertTrue(kept.balloons.contains { $0.id == balloon.id && $0.text == "Edited!" && $0.userEdited })
+        // Not in either tray list while it is still placed.
         XCTAssertFalse(vm.unplacedApprovedScenes.contains { $0.id == scenes[1].id })
+        XCTAssertFalse(vm.unapprovedScenes.contains { $0.id == scenes[1].id })
+        // Rendered as a placeholder (no image) rather than dropped.
+        let page = try XCTUnwrap(kept.page)
+        XCTAssertEqual(vm.renderable(page).panels.count, page.placements.count)
+
+        // Auto-layout and re-layout keep it too.
+        vm.autoLayoutChapter()
+        vm.relayoutPage(page)
+        XCTAssertTrue(allPlacements(chapter).contains { $0.id == placement.id })
+        XCTAssertTrue(kept.balloons.contains { $0.id == balloon.id })
+    }
+
+    func testDeletingApprovedVariantKeepsPlacement() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+
+        let studio = StoryStudioViewModel()
+        studio.setModelContext(context)
+        studio.onSceneChanged = { vm.sceneDidChange($0) }
+        studio.selectedScene = scenes[0]
+        studio.deleteVariant(try XCTUnwrap(scenes[0].approvedVariant))
+
+        XCTAssertFalse(scenes[0].isApproved)
+        XCTAssertEqual(allPlacements(chapter).map(\.id), [placement.id])
+    }
+
+    func testAutoLayoutDropsPlacementOfDeletedScene() throws {
+        let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        XCTAssertEqual(allPlacements(chapter).count, 2)
+        chapter.scenes.removeAll { $0.id == scenes[1].id }
+        context.delete(scenes[1])
+        vm.autoLayoutChapter()
+        XCTAssertEqual(allPlacements(chapter).map(\.sceneId), [scenes[0].id])
     }
 
     func testStoryStudioApprovalAndEditsNotifyComicLayout() throws {
@@ -328,10 +373,11 @@ final class ComicLayoutViewModelTests: XCTestCase {
 
         studio.sceneContentChanged(scenes[0])
         studio.unapproveVariant(variant)
-        XCTAssertEqual(allPlacements(chapter).count, 0, "unapprove removes the placement")
+        XCTAssertEqual(allPlacements(chapter).count, 1, "unapprove keeps the placement")
         studio.approveVariant(variant)
         XCTAssertEqual(notified, [scenes[0].id, scenes[0].id, scenes[0].id])
-        XCTAssertEqual(comic.unplacedApprovedScenes.map(\.id), [scenes[0].id])
+        XCTAssertEqual(allPlacements(chapter).count, 1)
+        XCTAssertTrue(comic.unplacedApprovedScenes.isEmpty)
     }
 
     // MARK: - Template / placement editing
@@ -481,6 +527,72 @@ final class ComicLayoutViewModelTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? ComicLayoutError, .nothingToExport)
         }
+    }
+
+    // MARK: - Final-review fixes (caches, blank lines)
+
+    func testThumbnailCachedUntilPageChangesThenRefreshedAfterQuiet() async throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.thumbnailDebounceNanoseconds = 50_000_000
+        vm.autoLayoutChapter()
+        let page = try XCTUnwrap(chapter.sortedPages.first)
+        let first = try XCTUnwrap(vm.thumbnail(for: page, width: 110))
+        XCTAssertTrue(first === vm.thumbnail(for: page, width: 110), "unchanged page reuses its thumbnail")
+
+        let placement = try XCTUnwrap(page.placements.first)
+        vm.updateCrop(placement, zoom: 2)
+        vm.updateCrop(placement, zoom: 3)
+        XCTAssertTrue(first === vm.thumbnail(for: page, width: 110), "edits do not re-render synchronously")
+
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let second = try XCTUnwrap(vm.thumbnail(for: page, width: 110))
+        XCTAssertFalse(first === second, "re-rendered after the quiet period")
+        XCTAssertTrue(second === vm.thumbnail(for: page, width: 110))
+    }
+
+    func testImageCacheClearedOnChapterChangeAndAfterExport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("p.png")
+        try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0], imagePaths: [0: url.path])
+        let vm = makeVM(chapter)
+        XCTAssertNotNil(vm.image(for: scenes[0]))
+        XCTAssertEqual(vm.cachedImageCount, 1)
+        vm.chapter = nil
+        XCTAssertEqual(vm.cachedImageCount, 0)
+
+        vm.chapter = chapter
+        vm.selectedProject = project
+        vm.autoLayoutChapter()
+        XCTAssertNotNil(vm.image(for: scenes[0]))
+        XCTAssertEqual(vm.cachedImageCount, 1)
+        _ = try await vm.makeExportData(format: .pdf, scope: .chapter)
+        XCTAssertEqual(vm.cachedImageCount, 0)
+    }
+
+    func testBlankDialogueLinesGetNoBalloonAndOrdinalsCountNonBlankLines() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], dialogue: ["   ", "Hello", "", "World"],
+                                               narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let balloons = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(balloons.map(\.text), ["Hello", "World"])
+        XCTAssertEqual(balloons.map(\.sourceIndex), [0, 1])
+        XCTAssertEqual(balloons.map(\.sourceCount), [2, 2])
+
+        // Edit "World", then add another blank line: the edit stays matched, nothing duplicates.
+        let world = try XCTUnwrap(balloons.last)
+        vm.updateBalloon(world, frame: nil, tail: nil, text: "World!!")
+        var lines = scenes[0].dialogueLines
+        lines.append(DialogueLine(speakerCharacterId: nil, speakerName: "Ann", text: " ", kind: .speech))
+        scenes[0].dialogueLines = lines
+        vm.sceneDidChange(scenes[0])
+        let after = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(after.map(\.text), ["Hello", "World!!"])
     }
 
     // MARK: - Helpers

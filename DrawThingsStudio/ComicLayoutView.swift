@@ -235,7 +235,8 @@ struct ComicPagesColumn: View {
         let scale = width / max(size.width, 1)
         return VStack(spacing: 4) {
             Group {
-                if let image = ComicPageRenderer.renderImage(vm.renderable(page), scale: scale * 2) {
+                // Cached per page; re-rendered after edits go quiet, not on every body pass.
+                if let image = vm.thumbnail(for: page, width: width) {
                     Image(decorative: image, scale: 2)
                         .resizable()
                         .interpolation(.medium)

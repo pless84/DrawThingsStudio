@@ -98,6 +98,11 @@ enum ComicAutoLayout {
         return (pick.template, pick.k)
     }
 
+    /// Dialogue lines that get a balloon: lines whose text is blank after trimming are skipped.
+    static func nonBlankDialogue(_ lines: [DialogueLine]) -> [DialogueLine] {
+        lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     static func planBalloons(narration: String?, dialogue: [DialogueLine], rtl: Bool) -> [PlannedBalloon] {
         var out: [PlannedBalloon] = []
         var y = 0.03
@@ -119,7 +124,7 @@ enum ComicAutoLayout {
         if let n = narration, !n.isEmpty {
             out.append(make(kind: .caption, text: n, speaker: nil, x: 0.03))
         }
-        for (idx, line) in dialogue.enumerated() {
+        for (idx, line) in nonBlankDialogue(dialogue).enumerated() {
             let speaker = line.speakerName.isEmpty ? nil : line.speakerName
             out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: idx % 2 == 0 ? 0.05 : 0.45))
         }

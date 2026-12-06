@@ -49,13 +49,16 @@ final class ComicLayoutViewModel: ObservableObject {
     @Published var chapter: StoryChapter? {
         didSet {
             guard oldValue?.id != chapter?.id else { return }
+            clearCaches()
             selectedPage = chapter?.sortedPages.first
             selectedPlacement = nil
             selectedBalloon = nil
         }
     }
     /// The open project; used when no chapter is selected (project-scope export).
-    @Published var selectedProject: StoryProject?
+    @Published var selectedProject: StoryProject? {
+        didSet { if oldValue?.id != selectedProject?.id { clearCaches() } }
+    }
     @Published var selectedPage: ComicPage?
     @Published var selectedPlacement: ComicPanelPlacement?
     @Published var selectedBalloon: ComicBalloon?
@@ -65,6 +68,18 @@ final class ComicLayoutViewModel: ObservableObject {
     private var imageCache: [UUID: CGImage] = [:]
     /// Variant ids whose image could not be loaded (avoids re-reading the disk every frame).
     private var missingImages: Set<UUID> = []
+
+    /// Page-list thumbnails, keyed by page id and valid for one `thumbnailRevision` of the page.
+    private struct Thumbnail { let revision: Int; let width: CGFloat; let image: CGImage }
+    private var thumbnails: [UUID: Thumbnail] = [:]
+    /// Per-page change counter, bumped by every edit that changes what the page looks like.
+    private var pageChangeCounts: [UUID: Int] = [:]
+    private var thumbnailRefreshTask: Task<Void, Never>?
+    /// Quiet period after the last edit before stale thumbnails are re-rendered.
+    var thumbnailDebounceNanoseconds: UInt64 = 250_000_000
+
+    /// Number of decoded panel images held (for tests).
+    var cachedImageCount: Int { imageCache.count }
 
     init(context: ModelContext) {
         self.context = context
@@ -81,9 +96,12 @@ final class ComicLayoutViewModel: ObservableObject {
         return chapter.sortedScenes.filter { $0.isApproved && !placed.contains($0.id) }
     }
 
-    /// Scenes of the chapter that are not approved yet (shown greyed out in the tray).
+    /// Scenes of the chapter that are not approved yet and not on a page (shown greyed out in the
+    /// tray). An unapproved scene that is still placed stays on its page as a grey placeholder.
     var unapprovedScenes: [StoryScene] {
-        chapter?.sortedScenes.filter { !$0.isApproved } ?? []
+        guard let chapter else { return [] }
+        let placed = placedSceneIds(in: chapter)
+        return chapter.sortedScenes.filter { !$0.isApproved && !placed.contains($0.id) }
     }
 
     /// A placement of the current chapter that still exists (not deleted), by id.
@@ -138,6 +156,8 @@ final class ComicLayoutViewModel: ObservableObject {
         if selectedPage?.id == page.id { selectedPage = nil }
         if let p = selectedPlacement, page.placements.contains(where: { $0.id == p.id }) { clearPlacementSelection() }
         chapter.pages.removeAll { $0.id == page.id }
+        thumbnails[page.id] = nil
+        pageChangeCounts[page.id] = nil
         context.delete(page)
         renumberPages(chapter)
         if selectedPage == nil { selectedPage = chapter.sortedPages.first }
@@ -162,7 +182,8 @@ final class ComicLayoutViewModel: ObservableObject {
     // MARK: - Auto-layout
 
     /// Creates pages for approved scenes that are not placed yet, appended after existing pages.
-    /// Never deletes user pages; removes placements whose scene was deleted or unapproved.
+    /// Never deletes user pages; removes only placements whose scene was deleted (an unapproved
+    /// scene keeps its placement, crop and edited balloons).
     func autoLayoutChapter() {
         guard let chapter else { return }
         for page in chapter.pages { removeStalePlacements(on: page) }
@@ -207,6 +228,7 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Placements beyond the new template's slot count return to the tray; empty slots stay empty.
     func setTemplate(_ templateId: String, for page: ComicPage) {
         page.templateId = templateId
+        noteChanged(page)
         let count = ComicTemplates.template(id: templateId).slots.count
         for p in page.placements where p.slotIndex >= count || p.slotIndex < 0 {
             deletePlacement(p)
@@ -251,6 +273,7 @@ final class ComicLayoutViewModel: ObservableObject {
             placement.cropOffsetX = Double(min(max(offset.x, -1), 1))
             placement.cropOffsetY = Double(min(max(offset.y, -1), 1))
         }
+        noteChanged(placement.page)
         objectWillChange.send()
     }
 
@@ -289,12 +312,14 @@ final class ComicLayoutViewModel: ObservableObject {
         if let tail { b.tailX = Double(tail.x); b.tailY = Double(tail.y) }
         if let text { b.text = text }
         b.userEdited = true
+        noteChanged(b.placement?.page)
         objectWillChange.send()
     }
 
     func setBalloonKind(_ b: ComicBalloon, kind: BalloonKind) {
         b.kind = kind
         b.userEdited = true
+        noteChanged(b.placement?.page)
         objectWillChange.send()
     }
 
@@ -307,6 +332,7 @@ final class ComicLayoutViewModel: ObservableObject {
                              userEdited: true, sortOrder: order)
         context.insert(b)
         attach(b, to: placement)
+        noteChanged(placement.page)
         selectedBalloon = b
         objectWillChange.send()
         return b
@@ -314,20 +340,22 @@ final class ComicLayoutViewModel: ObservableObject {
 
     func deleteBalloon(_ b: ComicBalloon) {
         if selectedBalloon?.id == b.id { selectedBalloon = nil }
+        noteChanged(b.placement?.page)
         b.placement?.balloons.removeAll { $0.id == b.id }
         context.delete(b)
         objectWillChange.send()
     }
 
-    /// Called when a scene's dialogue/narration or approval changed. Unapproved scenes leave their
-    /// pages; approved ones get their non-user-edited balloons rebuilt.
+    /// Called when a scene's dialogue/narration or approval changed. Placed scenes get their
+    /// non-user-edited balloons rebuilt. Un-approving (or deleting the approved variant) keeps the
+    /// placement, its crop and edited balloons: the panel renders as a grey placeholder until a
+    /// variant is approved again. Placements are only removed by the user or when the scene is deleted.
     func sceneDidChange(_ scene: StoryScene) {
         guard let chapter = scene.chapter else { return }
         let placements = chapter.pages.flatMap(\.placements).filter { $0.sceneId == scene.id }
-        if scene.isApproved {
-            for p in placements { rebuildBalloons(p, scene: scene) }
-        } else {
-            for p in placements { deletePlacement(p) }
+        for p in placements {
+            rebuildBalloons(p, scene: scene)
+            noteChanged(p.page)
         }
         // Decoded images stay cached (keyed by variant id); only retry variants that failed to load.
         for v in scene.variants { missingImages.remove(v.id) }
@@ -429,6 +457,9 @@ final class ComicLayoutViewModel: ObservableObject {
     func makeExportData(format: ExportFormat, scope: ExportScope) async throws -> Data {
         guard let project else { throw ComicLayoutError.noProject }
         let pages = exportPages(scope: scope)
+        // The pages now hold the decoded images they need; drop the cache so a project-wide export
+        // does not keep every chapter's images alive (the open chapter reloads lazily).
+        clearImageCache()
         guard !pages.isEmpty else { throw ComicLayoutError.nothingToExport }
         guard let metadata = exportMetadata(scope: scope, pageCount: pages.count) else {
             throw ComicLayoutError.noProject
@@ -492,11 +523,10 @@ final class ComicLayoutViewModel: ObservableObject {
         chapter?.pages.flatMap(\.placements).first { $0.sceneId == id }
     }
 
-    /// Placements whose scene no longer exists, or is no longer approved, are deleted.
+    /// Placements whose scene no longer exists are deleted. Unapproved scenes keep their placement.
     private func removeStalePlacements(on page: ComicPage) {
-        for p in page.placements {
-            let scene = scene(id: p.sceneId, page: page)
-            if scene == nil || scene?.isApproved == false { deletePlacement(p) }
+        for p in page.placements where scene(id: p.sceneId, page: page) == nil {
+            deletePlacement(p)
         }
     }
 
@@ -510,16 +540,19 @@ final class ComicLayoutViewModel: ObservableObject {
     private func deletePlacement(_ p: ComicPanelPlacement) {
         if selectedPlacement?.id == p.id { clearPlacementSelection() }
         if let b = selectedBalloon, p.balloons.contains(where: { $0.id == b.id }) { selectedBalloon = nil }
+        noteChanged(p.page)
         p.page?.placements.removeAll { $0.id == p.id }
         context.delete(p)
     }
 
     private func move(_ p: ComicPanelPlacement, to page: ComicPage, slot: Int) {
+        noteChanged(p.page)
         if let old = p.page, old.id != page.id {
             old.placements.removeAll { $0.id == p.id }
             attach(p, to: page)
         }
         p.slotIndex = slot
+        noteChanged(page)
     }
 
     static let narrationRole = "narration"
@@ -539,9 +572,13 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Matched edited balloons take the item's draw order and refresh their source info. Unmatched
     /// ones (source deleted) are kept untouched (user edits are never removed automatically) and
     /// drawn after the planned balloons. User-added balloons (sortOrder >= 1000) never match.
+    ///
+    /// Blank dialogue lines (whitespace only) get no balloon; ordinals and counts refer to the
+    /// non-blank lines only, so adding or clearing a blank line does not shift any match.
     private func rebuildBalloons(_ placement: ComicPanelPlacement, scene: StoryScene) {
+        noteChanged(placement.page)
         let narration = scene.narratorText ?? ""
-        let dialogue = scene.dialogueLines
+        let dialogue = ComicAutoLayout.nonBlankDialogue(scene.dialogueLines)
         let planned = ComicAutoLayout.planBalloons(narration: scene.narratorText, dialogue: dialogue,
                                                    rtl: rtl(placement.page?.chapter ?? chapter))
         let offset = narration.isEmpty ? 0 : 1      // planned index of dialogue ordinal 0
@@ -615,6 +652,84 @@ final class ComicLayoutViewModel: ObservableObject {
             b.sourceIndex = nil
             b.sourceCount = nil
         }
+    }
+
+    // MARK: - Caches
+
+    /// Page-list thumbnail for `page` at `width` points (rendered at 2x). Unchanged pages reuse
+    /// the cached image; after an edit the stale image is returned until the edits have been quiet
+    /// for `thumbnailDebounceNanoseconds`, then stale thumbnails are re-rendered once.
+    func thumbnail(for page: ComicPage, width: CGFloat) -> CGImage? {
+        let revision = thumbnailRevision(of: page)
+        if let t = thumbnails[page.id] {
+            if t.width != width { return renderThumbnail(page, width: width, revision: revision) }
+            if t.revision == revision { return t.image }
+            if thumbnailRefreshTask == nil { scheduleThumbnailRefresh() }
+            return t.image
+        }
+        return renderThumbnail(page, width: width, revision: revision)
+    }
+
+    /// Change counter plus the page-level inputs that can change outside this view model.
+    private func thumbnailRevision(of page: ComicPage) -> Int {
+        var h = Hasher()
+        h.combine(pageChangeCounts[page.id, default: 0])
+        h.combine(page.templateId)
+        let size = pageSize(for: page)
+        h.combine(size.width); h.combine(size.height)
+        h.combine(rtl(page.chapter ?? chapter))
+        return h.finalize()
+    }
+
+    private func renderThumbnail(_ page: ComicPage, width: CGFloat, revision: Int) -> CGImage? {
+        let size = pageSize(for: page)
+        guard let image = ComicPageRenderer.renderImage(renderable(page), scale: width / max(size.width, 1) * 2)
+        else { return nil }
+        thumbnails[page.id] = Thumbnail(revision: revision, width: width, image: image)
+        return image
+    }
+
+    /// Marks the page's thumbnail stale and (re)starts the quiet-period timer.
+    private func noteChanged(_ page: ComicPage?) {
+        guard let page else { return }
+        pageChangeCounts[page.id, default: 0] += 1
+        scheduleThumbnailRefresh()
+    }
+
+    private func scheduleThumbnailRefresh() {
+        thumbnailRefreshTask?.cancel()
+        let delay = thumbnailDebounceNanoseconds
+        thumbnailRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.thumbnailRefreshTask = nil
+            self.refreshStaleThumbnails()
+        }
+    }
+
+    private func refreshStaleThumbnails() {
+        var changed = false
+        for page in chapter?.pages ?? [] where !page.isDeleted && page.modelContext != nil {
+            guard let t = thumbnails[page.id] else { continue }
+            let revision = thumbnailRevision(of: page)
+            guard t.revision != revision else { continue }
+            if renderThumbnail(page, width: t.width, revision: revision) != nil { changed = true }
+        }
+        if changed { objectWillChange.send() }
+    }
+
+    private func clearImageCache() {
+        imageCache.removeAll()
+        missingImages.removeAll()
+    }
+
+    /// Drops decoded images and thumbnails (chapter or project change).
+    private func clearCaches() {
+        clearImageCache()
+        thumbnails.removeAll()
+        pageChangeCounts.removeAll()
+        thumbnailRefreshTask?.cancel()
+        thumbnailRefreshTask = nil
     }
 
     // Insert-before-relate is done by callers; these keep both sides of the inverse in step.

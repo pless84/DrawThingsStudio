@@ -115,4 +115,15 @@ final class ComicAutoLayoutTests: XCTestCase {
         let rtl = ComicAutoLayout.planBalloons(narration: nil, dialogue: lines, rtl: true)
         XCTAssertEqual(rtl[0].frame.minX, 1 - 0.05 - 0.5, accuracy: 1e-9)
     }
+
+    func testBlankDialogueLineProducesNoBalloon() {
+        let lines = ["Hi", "   ", "\n\t", "", "Bye"].map {
+            DialogueLine(speakerCharacterId: nil, speakerName: "A", text: $0, kind: .speech)
+        }
+        let b = ComicAutoLayout.planBalloons(narration: nil, dialogue: lines, rtl: false)
+        XCTAssertEqual(b.map(\.text), ["Hi", "Bye"])
+        // Alternation follows the visible balloons, not the raw line index.
+        XCTAssertEqual(b[1].frame.minX, 0.45, accuracy: 1e-9)
+        XCTAssertTrue(ComicAutoLayout.nonBlankDialogue(lines).map(\.text) == ["Hi", "Bye"])
+    }
 }
