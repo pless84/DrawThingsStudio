@@ -146,4 +146,58 @@ final class StoryImportViewModelTests: XCTestCase {
             try await Task.sleep(nanoseconds: 5_000_000)
         }
     }
+
+    // MARK: - File loading hardening
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("import-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testLoadTextRejectsBOMlessUTF16() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("story.txt")
+        try XCTUnwrap("Once upon a time".data(using: .utf16LittleEndian)).write(to: url)
+        XCTAssertThrowsError(try StoryImportViewModel.loadText(from: url)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("plain text"), error.localizedDescription)
+        }
+    }
+
+    func testLoadTextAcceptsUTF16WithBOM() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("story.txt")
+        var data = Data([0xFF, 0xFE])
+        data.append(try XCTUnwrap("Once upon a time – Café".data(using: .utf16LittleEndian)))
+        try data.write(to: url)
+        XCTAssertEqual(try StoryImportViewModel.loadText(from: url), "Once upon a time – Café")
+    }
+
+    func testSuccessfulLoadClearsPreviousFileError() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vm = StoryImportViewModel(llmFactory: { fatalError("unused") })
+
+        vm.loadFile(from: dir.appendingPathComponent("missing.txt"), into: .story)
+        XCTAssertNotNil(vm.fileError)
+        XCTAssertEqual(vm.storyText, "")
+
+        let lore = dir.appendingPathComponent("lore.md")
+        try Data("Lore".utf8).write(to: lore)
+        vm.loadFile(from: lore, into: .lorebook)
+        XCTAssertNil(vm.fileError, "a successful load clears the earlier file error")
+        XCTAssertEqual(vm.lorebookText, "Lore")
+
+        vm.loadFile(from: dir.appendingPathComponent("missing.txt"), into: .lorebook)
+        XCTAssertNotNil(vm.fileError)
+        XCTAssertEqual(vm.lorebookText, "Lore", "a failed load keeps the field")
+        let story = dir.appendingPathComponent("story.txt")
+        try Data("Story".utf8).write(to: story)
+        vm.loadFile(from: story, into: .story)
+        XCTAssertNil(vm.fileError)
+        XCTAssertEqual(vm.storyText, "Story")
+        if case .input = vm.phase {} else { XCTFail("file errors do not change the phase") }
+    }
 }

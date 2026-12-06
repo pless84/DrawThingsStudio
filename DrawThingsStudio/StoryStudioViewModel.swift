@@ -21,9 +21,17 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Selection State
 
-    @Published var selectedProject: StoryProject?
-    @Published var selectedChapter: StoryChapter?
-    @Published var selectedScene: StoryScene?
+    // Changing the selected project, chapter or scene clears the neutral `statusMessage`
+    // (it describes the previous selection); re-selecting the same item keeps it.
+    @Published var selectedProject: StoryProject? {
+        didSet { if oldValue?.id != selectedProject?.id { statusMessage = nil } }
+    }
+    @Published var selectedChapter: StoryChapter? {
+        didSet { if oldValue?.id != selectedChapter?.id { statusMessage = nil } }
+    }
+    @Published var selectedScene: StoryScene? {
+        didSet { if oldValue?.id != selectedScene?.id { statusMessage = nil } }
+    }
 
     // MARK: - Editor State
 

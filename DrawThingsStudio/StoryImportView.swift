@@ -39,6 +39,8 @@ final class StoryImportViewModel: ObservableObject {
     @Published var rerunningChapterID: UUID?
     /// Non-fatal error from a chapter re-run.
     @Published var rerunError: String?
+    /// Error from the last "Open file…" (cleared by a later successful load).
+    @Published var fileError: String?
 
     private var task: Task<Void, Never>?
     /// Token of the current run / re-run. The LLM clients ignore cancellation, so a cancelled task
@@ -152,16 +154,45 @@ final class StoryImportViewModel: ObservableObject {
 
     // MARK: File input
 
-    /// Reads a .txt/.md file: UTF-8 first (a leading BOM is dropped), else the encoding Foundation
-    /// detects (BOM / extended attributes).
+    enum FileLoadError: LocalizedError, Equatable {
+        case notPlainText
+
+        var errorDescription: String? {
+            "This file doesn't look like plain text (unsupported encoding). Save it as UTF-8 and try again."
+        }
+    }
+
+    /// Reads a .txt/.md file: strict UTF-8 first (a leading BOM is dropped), else the encoding
+    /// Foundation detects (BOM / extended attributes). Text containing NUL characters (e.g. UTF-16
+    /// without a BOM, which is technically valid UTF-8) is rejected with `FileLoadError.notPlainText`.
     nonisolated static func loadText(from url: URL) throws -> String {
         let data = try Data(contentsOf: url)
-        if var text = String(data: data, encoding: .utf8) {
+        if var text = String(data: data, encoding: .utf8), !text.contains("\u{0}") {
             if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
             return text
         }
         var encoding = String.Encoding.utf8
-        return try String(contentsOf: url, usedEncoding: &encoding)
+        var text = try String(contentsOf: url, usedEncoding: &encoding)
+        guard !text.contains("\u{0}") else { throw FileLoadError.notPlainText }
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
+        return text
+    }
+
+    enum FileTarget { case story, lorebook }
+
+    /// Loads a file into the story or lorebook field. A read error is shown in `fileError` (the
+    /// field keeps its text); a later successful load of either field clears it.
+    func loadFile(from url: URL, into target: FileTarget) {
+        do {
+            let text = try Self.loadText(from: url)
+            switch target {
+            case .story: storyText = text
+            case .lorebook: lorebookText = text
+            }
+            fileError = nil
+        } catch {
+            fileError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+        }
     }
 
     // MARK: Pending renames
@@ -351,7 +382,7 @@ struct StoryImportSheet: View {
                 HStack {
                     Text("Story").font(.headline)
                     Spacer()
-                    Button("Open file…") { openTextFile(into: \.storyText) }
+                    Button("Open file…") { openTextFile(into: .story) }
                         .buttonStyle(NeumorphicButtonStyle())
                         .help("Load the story from a .txt or .md file")
                         .accessibilityIdentifier("storyImport.openStoryFile")
@@ -368,7 +399,7 @@ struct StoryImportSheet: View {
                 HStack {
                     Text("Lorebook (optional)").font(.headline)
                     Spacer()
-                    Button("Open file…") { openTextFile(into: \.lorebookText) }
+                    Button("Open file…") { openTextFile(into: .lorebook) }
                         .buttonStyle(NeumorphicButtonStyle())
                         .help("Load the lorebook from a .txt or .md file")
                         .accessibilityIdentifier("storyImport.openLorebookFile")
@@ -404,6 +435,11 @@ struct StoryImportSheet: View {
                     }
                 }
             }
+            if let message = vm.fileError {
+                Text(message)
+                    .font(.callout).foregroundColor(.red)
+                    .accessibilityIdentifier("storyImport.fileError")
+            }
             if case .failed(let message) = vm.phase {
                 Text(message)
                     .font(.callout).foregroundColor(.red)
@@ -423,17 +459,13 @@ struct StoryImportSheet: View {
     }
 
     /// NSOpenPanel limited to plain text and markdown; the file's text replaces the field.
-    private func openTextFile(into field: ReferenceWritableKeyPath<StoryImportViewModel, String>) {
+    private func openTextFile(into target: StoryImportViewModel.FileTarget) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType.plainText] + [UTType(filenameExtension: "md")].compactMap { $0 }
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            vm[keyPath: field] = try StoryImportViewModel.loadText(from: url)
-        } catch {
-            vm.phase = .failed("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
-        }
+        vm.loadFile(from: url, into: target)
     }
 
     private func runningView(done: Int, total: Int) -> some View {

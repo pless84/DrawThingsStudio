@@ -197,4 +197,24 @@ final class StoryGenerationCancellationTests: XCTestCase {
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(count, 0)
     }
+
+    @MainActor
+    func testStatusMessageClearsOnSceneAndProjectSwitch() throws {
+        let (vm, ctx, _, chapter, scenes, container) = try makeStudio(scenes: 2, withVariants: [0, 1])
+        _ = container
+        vm.client = GatedProvider()
+        vm.selectScene(scenes[0])
+        vm.generateChapter(chapter)
+        XCTAssertEqual(vm.statusMessage, "All panels already generated")
+        vm.selectScene(scenes[0])
+        XCTAssertNotNil(vm.statusMessage, "re-selecting the same scene keeps the status")
+        vm.selectScene(scenes[1])
+        XCTAssertNil(vm.statusMessage, "switching scene clears the status")
+
+        vm.generateChapter(chapter)
+        XCTAssertNotNil(vm.statusMessage)
+        let other = StoryProject(name: "Other"); ctx.insert(other)
+        vm.selectProject(other)
+        XCTAssertNil(vm.statusMessage, "switching project clears the status")
+    }
 }
