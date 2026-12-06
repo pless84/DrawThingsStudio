@@ -67,6 +67,33 @@ final class RequestLoggerTests: XCTestCase {
         XCTAssertEqual(contentsWhenOpened, header, "opened after the pending entry and the clear landed")
     }
 
+    /// Clicking "Open log" several times while an open is still pending opens the log once; a click
+    /// after that open has happened opens it again.
+    func testRepeatedOpenLogClicksWhilePendingOpenOnce() throws {
+        let logger = RequestLogger(logFileURL: logURL)
+        var opens = 0
+        logger.openFile = { _ in opens += 1 }
+
+        /// Waits until everything queued so far (writes, then their main-thread opens) has run.
+        func drain() {
+            let done = expectation(description: "drained")
+            logger.writeQueue.async { DispatchQueue.main.async { done.fulfill() } }
+            wait(for: [done], timeout: 5)
+        }
+
+        logger.writeQueue.suspend()                       // slow disk: the first open is still pending
+        logger.openLog()
+        logger.openLog()
+        logger.openLog()
+        logger.writeQueue.resume()
+        drain()
+        XCTAssertEqual(opens, 1, "clicks while an open is pending collapse into one")
+
+        logger.openLog()                                  // a later click opens again
+        drain()
+        XCTAssertEqual(opens, 2)
+    }
+
     func testEntryLoggedAfterClearIsKept() throws {
         let logger = RequestLogger(logFileURL: logURL)
         logger.logHTTPRequest(endpoint: "/old", body: [:])

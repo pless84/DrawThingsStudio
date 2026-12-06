@@ -102,14 +102,22 @@ final class RequestLogger {
     /// Opens a file in its default app. Replaceable for tests.
     var openFile: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
+    /// True while an "Open log" request waits for pending writes (main actor only).
+    private var isOpenPending = false
+
     /// Opens the log once every pending write (and clear) has landed, so it shows the current file.
     /// Returns immediately: the open is queued behind the writes and then runs on the main thread,
-    /// so a slow or stalled disk never freezes the UI.
+    /// so a slow or stalled disk never freezes the UI. Clicks while an open is still pending are
+    /// folded into that open.
     func openLog() {
-        guard let url = logFileURL else { return }
+        guard let url = logFileURL, !isOpenPending else { return }
+        isOpenPending = true
         writeQueue.async {
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.openFile(url) }
+                MainActor.assumeIsolated {
+                    self.isOpenPending = false
+                    self.openFile(url)
+                }
             }
         }
     }
