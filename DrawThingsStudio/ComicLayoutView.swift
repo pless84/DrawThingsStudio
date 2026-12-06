@@ -13,6 +13,8 @@ struct ComicLayoutView: View {
     @ObservedObject var vm: ComicLayoutViewModel
     @State private var scope: ExportScope = .chapter
     @State private var exportError: String?
+    /// Export waiting for confirmation because some panels would export as blank placeholders.
+    @State private var pendingExport: (format: ExportFormat, count: Int)?
 
     var body: some View {
         HSplitView {
@@ -39,6 +41,20 @@ struct ComicLayoutView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(exportError ?? "")
+        }
+        .alert("Some panels have no approved image", isPresented: Binding(
+            get: { pendingExport != nil },
+            set: { if !$0 { pendingExport = nil } }
+        )) {
+            Button("Export Anyway") {
+                if let format = pendingExport?.format { performExport(format) }
+                pendingExport = nil
+            }
+            .accessibilityIdentifier("comic.exportAnyway")
+            Button("Cancel", role: .cancel) { pendingExport = nil }
+        } message: {
+            let n = pendingExport?.count ?? 0
+            Text("\(n) panel\(n == 1 ? "" : "s") will export as blank placeholders.")
         }
     }
 
@@ -168,7 +184,17 @@ struct ComicLayoutView: View {
         }
     }
 
+    /// Asks for confirmation first when panels in the scope have no approved image.
     private func runExport(_ format: ExportFormat) {
+        let count = vm.unapprovedPlacementCount(scope: scope)
+        if count > 0 {
+            pendingExport = (format, count)
+        } else {
+            performExport(format)
+        }
+    }
+
+    private func performExport(_ format: ExportFormat) {
         Task {
             do {
                 try await vm.export(format: format, scope: scope)

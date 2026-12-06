@@ -67,6 +67,9 @@ final class StoryStudioViewModel: ObservableObject {
     /// placeholder). Kept as a closure to
     /// avoid coupling this view model to `ComicLayoutViewModel`.
     var onSceneChanged: ((StoryScene) -> Void)?
+    /// Comic-layout hook: called just before a scene is deleted so the Comic tab can remove its
+    /// placements and refresh the affected page thumbnails.
+    var onSceneWillBeDeleted: ((StoryScene) -> Void)?
     private var pendingSceneChange: (scene: StoryScene, task: Task<Void, Never>)?
 
     // MARK: - Setup
@@ -173,6 +176,7 @@ final class StoryStudioViewModel: ObservableObject {
 
     func deleteScene(_ scene: StoryScene) {
         guard let context = modelContext, let chapter = scene.chapter else { return }
+        onSceneWillBeDeleted?(scene)
         if selectedScene?.id == scene.id {
             selectedScene = nil
         }

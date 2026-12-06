@@ -32,6 +32,7 @@ struct StoryStudioView: View {
                 let comic = ComicLayoutViewModel(context: modelContext)
                 comicVM = comic
                 viewModel.onSceneChanged = { [weak comic] scene in comic?.sceneDidChange(scene) }
+                viewModel.onSceneWillBeDeleted = { [weak comic] scene in comic?.sceneWillBeDeleted(scene) }
             }
             comicVM?.selectedProject = viewModel.selectedProject
             comicVM?.chapter = viewModel.selectedChapter

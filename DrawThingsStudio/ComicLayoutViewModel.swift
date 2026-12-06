@@ -81,6 +81,9 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Number of decoded panel images held (for tests).
     var cachedImageCount: Int { imageCache.count }
 
+    /// Change counter of the page's thumbnail; advances whenever the page is marked stale (for tests).
+    func thumbnailChangeCount(for page: ComicPage) -> Int { pageChangeCounts[page.id, default: 0] }
+
     init(context: ModelContext) {
         self.context = context
     }
@@ -362,6 +365,16 @@ final class ComicLayoutViewModel: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Called just before a scene is deleted: its placements are removed (the scene leaves the
+    /// pages) and those pages' thumbnails are marked stale.
+    func sceneWillBeDeleted(_ scene: StoryScene) {
+        guard let chapter = scene.chapter ?? chapter else { return }
+        for p in chapter.pages.flatMap(\.placements) where p.sceneId == scene.id {
+            deletePlacement(p)
+        }
+        objectWillChange.send()
+    }
+
     // MARK: - Rendering
 
     func renderable(_ page: ComicPage) -> RenderablePage {
@@ -421,6 +434,22 @@ final class ComicLayoutViewModel: ObservableObject {
         switch scope {
         case .chapter: return !(chapter?.pages.isEmpty ?? true)
         case .project: return project?.chapters.contains { !$0.pages.isEmpty } ?? false
+        }
+    }
+
+    /// Placements in the export scope that will render as blank placeholders: the scene has no
+    /// approved variant, or the scene no longer exists.
+    func unapprovedPlacementCount(scope: ExportScope) -> Int {
+        let pages: [ComicPage]
+        switch scope {
+        case .chapter: pages = chapter?.pages ?? []
+        case .project: pages = project?.chapters.flatMap(\.pages) ?? []
+        }
+        return pages.reduce(0) { count, page in
+            count + page.placements.filter { p in
+                guard let scene = scene(id: p.sceneId, page: page) else { return true }
+                return scene.approvedVariant == nil
+            }.count
         }
     }
 
@@ -537,12 +566,15 @@ final class ComicLayoutViewModel: ObservableObject {
         rebuildBalloons(placement, scene: scene)
     }
 
+    /// Every placement removal goes through here; the page is captured first so its thumbnail
+    /// is invalidated even though the placement is detached and deleted.
     private func deletePlacement(_ p: ComicPanelPlacement) {
+        let page = p.page
         if selectedPlacement?.id == p.id { clearPlacementSelection() }
         if let b = selectedBalloon, p.balloons.contains(where: { $0.id == b.id }) { selectedBalloon = nil }
-        noteChanged(p.page)
-        p.page?.placements.removeAll { $0.id == p.id }
+        page?.placements.removeAll { $0.id == p.id }
         context.delete(p)
+        noteChanged(page)
     }
 
     private func move(_ p: ComicPanelPlacement, to page: ComicPage, slot: Int) {

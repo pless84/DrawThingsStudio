@@ -620,6 +620,77 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(balloons.first?.sourceIndex, 0)
     }
 
+    // MARK: - Follow-up fixes (thumbnails on placement removal, export warning)
+
+    func testDeletingPlacedSceneInvalidatesPageThumbnail() throws {
+        let (_, chapter, scenes) = makeChapter(count: 2, approved: [0, 1])
+        let comic = makeVM(chapter)
+        comic.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first { $0.sceneId == scenes[1].id })
+        let page = try XCTUnwrap(placement.page)
+        let before = comic.thumbnailChangeCount(for: page)
+
+        let studio = StoryStudioViewModel()
+        studio.setModelContext(context)
+        studio.onSceneWillBeDeleted = { comic.sceneWillBeDeleted($0) }
+        studio.deleteScene(scenes[1])
+
+        XCTAssertGreaterThan(comic.thumbnailChangeCount(for: page), before, "page thumbnail marked stale")
+        XCTAssertEqual(allPlacements(chapter).map(\.sceneId), [scenes[0].id], "placement of deleted scene removed")
+
+        // Stale-placement cleanup (scene deleted elsewhere) invalidates the page too.
+        let other = try XCTUnwrap(allPlacements(chapter).first?.page)
+        let mid = comic.thumbnailChangeCount(for: other)
+        chapter.scenes.removeAll { $0.id == scenes[0].id }
+        context.delete(scenes[0])
+        comic.relayoutPage(other)
+        XCTAssertGreaterThan(comic.thumbnailChangeCount(for: other), mid)
+        XCTAssertTrue(allPlacements(chapter).isEmpty)
+    }
+
+    func testUnapprovedPlacementCountForChapterAndProject() throws {
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 0)
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 0)
+
+        scenes[0].approvedVariant?.isApproved = false
+        scenes[0].isApproved = false
+        comic.sceneDidChange(scenes[0])
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 1)
+
+        // Second chapter with one approved and one unapproved placed scene.
+        let ch2 = StoryChapter(title: "Ch Two", sortOrder: 1)
+        context.insert(ch2)
+        ch2.project = project
+        var ch2Scenes: [StoryScene] = []
+        for i in 0..<2 {
+            let s = StoryScene(title: "T\(i)", sortOrder: i)
+            context.insert(s)
+            s.chapter = ch2
+            let v = SceneVariant(prompt: "p", isSelected: true, isApproved: true)
+            context.insert(v)
+            v.scene = s
+            s.isApproved = true
+            ch2Scenes.append(s)
+        }
+        comic.chapter = ch2
+        comic.autoLayoutChapter()
+        ch2Scenes[1].approvedVariant?.isApproved = false
+        ch2Scenes[1].isApproved = false
+        comic.sceneDidChange(ch2Scenes[1])
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 1)
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 2)
+
+        // A placement whose scene is gone counts too.
+        ch2.scenes.removeAll { $0.id == ch2Scenes[0].id }
+        context.delete(ch2Scenes[0])
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .chapter), 2)
+        XCTAssertEqual(comic.unapprovedPlacementCount(scope: .project), 3)
+    }
+
     // MARK: - Helpers
 
     private func writePNG(gray: CGFloat, width: Int, height: Int, to url: URL) throws {
