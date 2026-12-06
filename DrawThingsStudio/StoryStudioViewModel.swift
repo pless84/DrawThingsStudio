@@ -40,6 +40,8 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var isGenerating = false
     @Published var progress: GenerationProgress = .starting
     @Published var progressFraction: Double = 0
+    /// Set while a chapter/all batch is running ("Panel n of N").
+    @Published var batchProgress: (done: Int, total: Int)?
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
     @Published var errorMessage: String?
 
@@ -325,96 +327,7 @@ final class StoryStudioViewModel: ObservableObject {
 
         generationTask = Task {
             do {
-                let settings = AppSettings.shared
-                if client == nil {
-                    client = settings.createDrawThingsClient()
-                }
-
-                guard let client = client else {
-                    throw DrawThingsError.connectionFailed("No client available")
-                }
-
-                let connected = await client.checkConnection()
-                guard connected else {
-                    throw DrawThingsError.connectionFailed("Draw Things is not reachable")
-                }
-                connectionStatus = .connected
-
-                // Assemble prompt
-                let assembled = PromptAssembler.assemble(
-                    scene: scene,
-                    project: project,
-                    characters: project.characters,
-                    settings: project.settings
-                )
-
-                // Use editable prompt if user modified it
-                let finalPrompt = editablePrompt.isEmpty ? assembled.positivePrompt : editablePrompt
-
-                var config = assembled.toGenerationConfig(project: project, scene: scene)
-                config.negativePrompt = assembled.negativePrompt
-
-                // Apply LoRAs
-                config.loras = assembled.loras.map {
-                    DrawThingsGenerationConfig.LoRAConfig(file: $0.file, weight: $0.weight)
-                }
-
-                // Always generate exactly one image per call — same as ImageGenerationViewModel.
-                // Without this Draw Things may return multiple images if its own batch
-                // count is > 1, which would create unwanted duplicate variants.
-                config.batchCount = 1
-                config.batchSize = 1
-
-                let images = try await client.generateImage(
-                    prompt: finalPrompt,
-                    config: config,
-                    onProgress: { [weak self] progress in
-                        self?.progress = progress
-                        self?.progressFraction = progress.fraction
-                    }
-                )
-
-                // Save variants and persist to GeneratedImages on disk.
-                // Images are stored as files via ImageStorageManager (not as Data
-                // blobs in SwiftData) to prevent SQLite store bloat. The variant
-                // only stores the file path; imageData is intentionally nil.
-                // The resolved seed is stored (config.seed == -1 means random; the
-                // actual seed used is unknowable without Draw Things returning it,
-                // so we store 0 as a placeholder rather than the -1 sentinel which
-                // would make variants appear non-reproducible in the UI).
-                for image in images {
-                    let savedURL = await ImageStorageManager.shared.saveImageForStoryStudio(
-                        image,
-                        prompt: finalPrompt,
-                        negativePrompt: assembled.negativePrompt,
-                        config: config
-                    )
-                    let resolvedSeed = config.seed >= 0 ? config.seed : 0
-                    let variant = SceneVariant(
-                        prompt: finalPrompt,
-                        negativePrompt: assembled.negativePrompt,
-                        seed: resolvedSeed,
-                        imageData: nil,
-                        imagePath: savedURL?.path,
-                        isSelected: scene.variants.isEmpty
-                    )
-                    // Insert into context before establishing any relationships.
-                    // SwiftData 1.0 (macOS 14) crashes with EXC_BAD_INSTRUCTION if you
-                    // set inverse relationships between objects not yet managed by a
-                    // ModelContext.
-                    modelContext?.insert(variant)
-                    variant.scene = scene
-                    scene.variants.append(variant)
-
-                    // generatedImageData is not populated for new variants;
-                    // views load the image via imageForVariant() using variant.imagePath.
-                }
-
-                project.modifiedAt = Date()
-                progress = .complete
-                progressFraction = 1.0
-                logger.info("Generated scene: \(scene.title)")
-
+                try await generate(scene: scene, project: project, promptOverride: editablePrompt.isEmpty ? nil : editablePrompt)
             } catch is CancellationError {
                 progress = .failed("Cancelled")
                 errorMessage = "Generation was cancelled"
@@ -431,9 +344,162 @@ final class StoryStudioViewModel: ObservableObject {
         }
     }
 
+    /// Generates one image for `scene` and appends it as a variant.
+    /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
+    /// Throws on connection/generation failure; callers own error presentation.
+    func generate(scene: StoryScene, project: StoryProject, promptOverride: String?) async throws {
+        let settings = AppSettings.shared
+        if client == nil {
+            client = settings.createDrawThingsClient()
+        }
+
+        guard let client = client else {
+            throw DrawThingsError.connectionFailed("No client available")
+        }
+
+        let connected = await client.checkConnection()
+        guard connected else {
+            throw DrawThingsError.connectionFailed("Draw Things is not reachable")
+        }
+        connectionStatus = .connected
+
+        // Assemble prompt
+        let assembled = PromptAssembler.assemble(
+            scene: scene,
+            project: project,
+            characters: project.characters,
+            settings: project.settings
+        )
+
+        // Use editable prompt if user modified it
+        let finalPrompt = promptOverride ?? assembled.positivePrompt
+
+        var config = assembled.toGenerationConfig(project: project, scene: scene)
+        config.negativePrompt = assembled.negativePrompt
+
+        // Apply LoRAs
+        config.loras = assembled.loras.map {
+            DrawThingsGenerationConfig.LoRAConfig(file: $0.file, weight: $0.weight)
+        }
+
+        // Always generate exactly one image per call — same as ImageGenerationViewModel.
+        // Without this Draw Things may return multiple images if its own batch
+        // count is > 1, which would create unwanted duplicate variants.
+        config.batchCount = 1
+        config.batchSize = 1
+
+        let images = try await client.generateImage(
+            prompt: finalPrompt,
+            config: config,
+            onProgress: { [weak self] progress in
+                self?.progress = progress
+                self?.progressFraction = progress.fraction
+            }
+        )
+
+        // Save variants and persist to GeneratedImages on disk.
+        // Images are stored as files via ImageStorageManager (not as Data
+        // blobs in SwiftData) to prevent SQLite store bloat. The variant
+        // only stores the file path; imageData is intentionally nil.
+        // The resolved seed is stored (config.seed == -1 means random; the
+        // actual seed used is unknowable without Draw Things returning it,
+        // so we store 0 as a placeholder rather than the -1 sentinel which
+        // would make variants appear non-reproducible in the UI).
+        for image in images {
+            let savedURL = await ImageStorageManager.shared.saveImageForStoryStudio(
+                image,
+                prompt: finalPrompt,
+                negativePrompt: assembled.negativePrompt,
+                config: config
+            )
+            let resolvedSeed = config.seed >= 0 ? config.seed : 0
+            let variant = SceneVariant(
+                prompt: finalPrompt,
+                negativePrompt: assembled.negativePrompt,
+                seed: resolvedSeed,
+                imageData: nil,
+                imagePath: savedURL?.path,
+                isSelected: scene.variants.isEmpty
+            )
+            // Insert into context before establishing any relationships.
+            // SwiftData 1.0 (macOS 14) crashes with EXC_BAD_INSTRUCTION if you
+            // set inverse relationships between objects not yet managed by a
+            // ModelContext.
+            modelContext?.insert(variant)
+            variant.scene = scene
+            scene.variants.append(variant)
+
+            // generatedImageData is not populated for new variants;
+            // views load the image via imageForVariant() using variant.imagePath.
+        }
+
+        project.modifiedAt = Date()
+        progress = .complete
+        progressFraction = 1.0
+        logger.info("Generated scene: \(scene.title)")
+    }
+
+    // MARK: - Batch generation
+
+    /// Generate every scene in `chapter` that has no variants yet.
+    func generateChapter(_ chapter: StoryChapter) {
+        guard let project = selectedProject else { errorMessage = "No project selected"; return }
+        runBatch(scenes: chapter.sortedScenes, project: project)
+    }
+
+    /// Generate every scene without variants across all chapters, in order.
+    func generateAllUngenerated() {
+        guard let project = selectedProject else { errorMessage = "No project selected"; return }
+        runBatch(scenes: project.sortedChapters.flatMap { $0.sortedScenes }, project: project)
+    }
+
+    /// Sequential batch. Skips scenes that already have variants. Cancel stops after the
+    /// current panel. If one panel fails, errorMessage is recorded (last failure wins) and
+    /// the batch continues with the next panel; Draw Things being unreachable will thus
+    /// fail each panel quickly rather than abort.
+    private func runBatch(scenes: [StoryScene], project: StoryProject) {
+        guard !isGenerating else { return }
+        guard !project.baseModelName.isEmpty else {
+            errorMessage = "Please set a model in project settings"
+            return
+        }
+        let pending = scenes.filter { $0.variants.isEmpty }
+        guard !pending.isEmpty else { return }
+
+        errorMessage = nil
+        isGenerating = true
+        progressFraction = 0
+        progress = .starting
+        batchProgress = (done: 0, total: pending.count)
+
+        generationTask = Task {
+            var failures = 0
+            for (index, scene) in pending.enumerated() {
+                if Task.isCancelled { break }
+                batchProgress = (done: index, total: pending.count)
+                progressFraction = 0
+                do {
+                    try await generate(scene: scene, project: project, promptOverride: nil)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    if Task.isCancelled { break }
+                    failures += 1
+                    errorMessage = "\(scene.title): \(error.localizedDescription)"
+                }
+            }
+            if !Task.isCancelled {
+                if failures == 0 { progress = .complete }
+                batchProgress = nil
+                isGenerating = false
+            }
+        }
+    }
+
     func cancelGeneration() {
         generationTask?.cancel()
         generationTask = nil
+        batchProgress = nil
         isGenerating = false
         progress = .failed("Cancelled")
     }

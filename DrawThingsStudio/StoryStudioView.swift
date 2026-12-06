@@ -286,6 +286,12 @@ struct StoryStudioView: View {
                     .onTapGesture {
                         viewModel.selectedChapter = chapter
                     }
+                    .contextMenu {
+                        Button("Generate chapter") { viewModel.generateChapter(chapter) }
+                            .disabled(viewModel.isGenerating)
+                        Button("Generate all ungenerated") { viewModel.generateAllUngenerated() }
+                            .disabled(viewModel.isGenerating)
+                    }
 
                     // Scenes in chapter
                     ForEach(chapter.sortedScenes) { scene in
@@ -692,6 +698,12 @@ struct StoryStudioView: View {
         VStack(spacing: 10) {
             if viewModel.isGenerating {
                 NeumorphicProgressBar(value: viewModel.progressFraction)
+                if let batch = viewModel.batchProgress {
+                    Text("Panel \(min(batch.done + 1, batch.total)) of \(batch.total)")
+                        .font(.caption)
+                        .fontWeight(.medium)
+                        .accessibilityIdentifier("storyStudio_batchProgress")
+                }
                 Text(viewModel.progress.description)
                     .font(.caption)
                     .foregroundColor(.neuTextSecondary)
@@ -716,6 +728,21 @@ struct StoryStudioView: View {
                     }
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .help("Open Story Studio images folder")
+                }
+
+                HStack(spacing: 10) {
+                    Button("Generate chapter") {
+                        if let chapter = viewModel.selectedChapter { viewModel.generateChapter(chapter) }
+                    }
+                    .buttonStyle(NeumorphicButtonStyle())
+                    .disabled(viewModel.selectedChapter == nil)
+                    .accessibilityIdentifier("storyStudio_generateChapter")
+
+                    Button("Generate all ungenerated") {
+                        viewModel.generateAllUngenerated()
+                    }
+                    .buttonStyle(NeumorphicButtonStyle())
+                    .accessibilityIdentifier("storyStudio_generateAll")
                 }
             }
 
