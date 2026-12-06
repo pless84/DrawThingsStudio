@@ -100,11 +100,23 @@ enum ComicAutoLayout {
 
     /// Dialogue lines that get a balloon: lines whose text is blank after trimming are skipped.
     static func nonBlankDialogue(_ lines: [DialogueLine]) -> [DialogueLine] {
-        lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        lines.filter { !isBlank($0) }
+    }
+
+    static func isBlank(_ line: DialogueLine) -> Bool {
+        line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func planBalloons(narration: String?, dialogue: [DialogueLine], rtl: Bool) -> [PlannedBalloon] {
-        var out: [PlannedBalloon] = []
+        planBalloonSlots(narration: narration, dialogue: dialogue, rtl: rtl).compactMap { $0 }
+    }
+
+    /// One slot per source item: the narration caption (if narration is non-empty), then one per
+    /// dialogue line in order. Blank lines keep their slot but get no balloon (nil), so slot
+    /// indexes line up with dialogue ordinals; stacking and left/right alternation follow the
+    /// visible balloons only.
+    static func planBalloonSlots(narration: String?, dialogue: [DialogueLine], rtl: Bool) -> [PlannedBalloon?] {
+        var out: [PlannedBalloon?] = []
         var y = 0.03
         let width = 0.5
 
@@ -124,9 +136,12 @@ enum ComicAutoLayout {
         if let n = narration, !n.isEmpty {
             out.append(make(kind: .caption, text: n, speaker: nil, x: 0.03))
         }
-        for (idx, line) in nonBlankDialogue(dialogue).enumerated() {
+        var visible = 0
+        for line in dialogue {
+            guard !isBlank(line) else { out.append(nil); continue }
             let speaker = line.speakerName.isEmpty ? nil : line.speakerName
-            out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: idx % 2 == 0 ? 0.05 : 0.45))
+            out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: visible % 2 == 0 ? 0.05 : 0.45))
+            visible += 1
         }
         return out
     }

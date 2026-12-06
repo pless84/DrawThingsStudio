@@ -573,7 +573,7 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(vm.cachedImageCount, 0)
     }
 
-    func testBlankDialogueLinesGetNoBalloonAndOrdinalsCountNonBlankLines() throws {
+    func testBlankDialogueLinesGetNoBalloonAndOrdinalsCountAllLines() throws {
         let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], dialogue: ["   ", "Hello", "", "World"],
                                                narration: nil)
         let vm = makeVM(chapter)
@@ -581,8 +581,8 @@ final class ComicLayoutViewModelTests: XCTestCase {
         let placement = try XCTUnwrap(allPlacements(chapter).first)
         let balloons = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
         XCTAssertEqual(balloons.map(\.text), ["Hello", "World"])
-        XCTAssertEqual(balloons.map(\.sourceIndex), [0, 1])
-        XCTAssertEqual(balloons.map(\.sourceCount), [2, 2])
+        XCTAssertEqual(balloons.map(\.sourceIndex), [1, 3])
+        XCTAssertEqual(balloons.map(\.sourceCount), [4, 4])
 
         // Edit "World", then add another blank line: the edit stays matched, nothing duplicates.
         let world = try XCTUnwrap(balloons.last)
@@ -593,6 +593,31 @@ final class ComicLayoutViewModelTests: XCTestCase {
         vm.sceneDidChange(scenes[0])
         let after = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
         XCTAssertEqual(after.map(\.text), ["Hello", "World!!"])
+    }
+
+    func testEditedBalloonSurvivesLineBlankedThenRetyped() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], dialogue: ["Hello", "World"], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try XCTUnwrap(placement.balloons.first { $0.text == "Hello" })
+        vm.updateBalloon(edited, frame: CGRect(x: 0.5, y: 0.5, width: 0.3, height: 0.1), tail: nil, text: "Hello!!")
+
+        func setLine0(_ text: String) {
+            var lines = scenes[0].dialogueLines
+            lines[0].text = text
+            scenes[0].dialogueLines = lines
+            vm.sceneDidChange(scenes[0])
+        }
+        setLine0("")                 // backspaced to empty, debounce fired
+        setLine0("Goodbye")          // retyped
+        vm.relayoutPage(try XCTUnwrap(placement.page))
+
+        let balloons = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(balloons.count, 2, "no duplicate balloon for the re-typed line")
+        XCTAssertEqual(balloons.map(\.text), ["Hello!!", "World"])
+        XCTAssertEqual(balloons.first?.id, edited.id)
+        XCTAssertEqual(balloons.first?.sourceIndex, 0)
     }
 
     // MARK: - Helpers

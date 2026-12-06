@@ -573,14 +573,16 @@ final class ComicLayoutViewModel: ObservableObject {
     /// ones (source deleted) are kept untouched (user edits are never removed automatically) and
     /// drawn after the planned balloons. User-added balloons (sortOrder >= 1000) never match.
     ///
-    /// Blank dialogue lines (whitespace only) get no balloon; ordinals and counts refer to the
-    /// non-blank lines only, so adding or clearing a blank line does not shift any match.
+    /// Ordinals and counts refer to ALL dialogue lines. A blank line (whitespace only) keeps its
+    /// slot but gets no new auto balloon. A user-edited balloon whose line is currently blank stays
+    /// claimed to that ordinal (count unchanged) and keeps its previous source text, so no duplicate
+    /// appears when the user types into the line again.
     private func rebuildBalloons(_ placement: ComicPanelPlacement, scene: StoryScene) {
         noteChanged(placement.page)
         let narration = scene.narratorText ?? ""
-        let dialogue = ComicAutoLayout.nonBlankDialogue(scene.dialogueLines)
-        let planned = ComicAutoLayout.planBalloons(narration: scene.narratorText, dialogue: dialogue,
-                                                   rtl: rtl(placement.page?.chapter ?? chapter))
+        let dialogue = scene.dialogueLines
+        let planned = ComicAutoLayout.planBalloonSlots(narration: scene.narratorText, dialogue: dialogue,
+                                                       rtl: rtl(placement.page?.chapter ?? chapter))
         let offset = narration.isEmpty ? 0 : 1      // planned index of dialogue ordinal 0
 
         let stale = placement.balloons.filter { !$0.userEdited }
@@ -622,18 +624,21 @@ final class ComicLayoutViewModel: ObservableObject {
                 b.sourceText = nil; b.sourceIndex = nil; b.sourceCount = nil
             } else {
                 b.sourceRole = Self.dialogueRole
-                b.sourceText = dialogue[i - offset].text
+                let line = dialogue[i - offset]
+                // A blank line keeps the balloon's last source text (it is being retyped).
+                if !ComicAutoLayout.isBlank(line) || b.sourceText == nil { b.sourceText = line.text }
                 b.sourceIndex = i - offset
                 b.sourceCount = dialogue.count
             }
         }
 
-        for (i, pb) in planned.enumerated() {
+        for (i, slot) in planned.enumerated() {
             if let b = claimed[i] {
                 b.sortOrder = i
                 stampSource(b, plannedIndex: i)
                 continue
             }
+            guard let pb = slot else { continue }       // blank line: no auto balloon
             let b = ComicBalloon(kind: pb.kind, text: pb.text, speakerName: pb.speakerName,
                                  x: Double(pb.frame.minX), y: Double(pb.frame.minY),
                                  width: Double(pb.frame.width), height: Double(pb.frame.height),
