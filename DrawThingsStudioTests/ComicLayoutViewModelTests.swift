@@ -737,6 +737,109 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertFalse(decodeThreads.calls.contains(true), "images must not be decoded on the main thread")
     }
 
+    /// A decode that fails because the file was still being written must not override a retry the
+    /// scene asked for while that decode was in flight.
+    func testStaleDecodeFailureDoesNotOverrideRetryRequestedMidFlight() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-stale-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("late.png")              // not written yet
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0], imagePaths: [0: url.path])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: true)
+        comic.imageDecoder = gate.decode
+        let check = Task { await comic.placeholderPanelCount(scope: .chapter) }
+        try await gate.waitUntilFirstCallBlocks()
+        try writePNG(gray: 0.5, width: 32, height: 32, to: url)         // file finishes writing…
+        comic.sceneDidChange(scenes[0])                                  // …and the scene asks for a retry
+        gate.release()                                                   // the stale decode now reports failure
+
+        let count = await check.value
+        XCTAssertEqual(count, 0, "the retry must load the finished file, not keep the stale failure")
+        XCTAssertNotNil(comic.image(for: scenes[0]))
+    }
+
+    /// If the approved image changes while the check is loading images, the new image is loaded off
+    /// the main thread too.
+    func testApprovedImageChangedMidFlightIsStillDecodedOffMain() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-change-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var paths: [Int: String] = [:]
+        for i in 0..<2 {
+            let url = dir.appendingPathComponent("p\(i).png")
+            try writePNG(gray: 0.4, width: 32, height: 32, to: url)
+            paths[i] = url.path
+        }
+        let newURL = dir.appendingPathComponent("new.png")
+        try writePNG(gray: 0.6, width: 32, height: 32, to: newURL)
+        let (project, chapter, scenes) = makeChapter(count: 2, approved: [0, 1], imagePaths: paths)
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: false)
+        comic.imageDecoder = gate.decode
+        let check = Task { await comic.placeholderPanelCount(scope: .chapter) }
+        try await gate.waitUntilFirstCallBlocks()
+        // The user approves a different variant for scene 0 while images load.
+        scenes[0].approvedVariant?.isApproved = false
+        let v2 = SceneVariant(prompt: "p2", imagePath: newURL.path, isSelected: true, isApproved: true)
+        context.insert(v2)
+        v2.scene = scenes[0]
+        comic.sceneDidChange(scenes[0])
+        gate.release()
+
+        let count = await check.value
+        XCTAssertEqual(count, 0)
+        XCTAssertFalse(gate.calls.contains(true), "no image may be decoded on the main thread")
+        XCTAssertTrue(gate.paths.contains(newURL.path), "the newly approved image was loaded")
+    }
+
+    /// Even if the approved image keeps changing for more passes than a fixed cap would allow, the
+    /// check keeps loading in the background until things settle and never decodes on the main thread.
+    func testRepeatedChangesDuringCheckNeverDecodeOnMain() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-churn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func png(_ name: String) throws -> String {
+            let url = dir.appendingPathComponent(name)
+            try writePNG(gray: 0.5, width: 32, height: 32, to: url)
+            return url.path
+        }
+        let (project, chapter, scenes) = makeChapter(count: 1, approved: [0], imagePaths: [0: try png("v0.png")])
+        let comic = makeVM(chapter)
+        comic.selectedProject = project
+        comic.autoLayoutChapter()
+        comic.releaseExportImages()
+
+        let gate = GatedDecoder(failFirst: false, blockEveryCall: true)
+        comic.imageDecoder = gate.decode
+        let check = Task { await comic.placeholderPanelCount(scope: .chapter) }
+        let changes = 7
+        for i in 1...changes {
+            try await gate.waitUntilBlocked(calls: i)
+            scenes[0].approvedVariant?.isApproved = false
+            let v = SceneVariant(prompt: "p\(i)", imagePath: try png("v\(i).png"), isSelected: true, isApproved: true)
+            context.insert(v)
+            v.scene = scenes[0]
+            comic.sceneDidChange(scenes[0])
+            gate.release()
+        }
+        try await gate.waitUntilBlocked(calls: changes + 1)
+        gate.release()
+
+        let count = await check.value
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(gate.calls.count, changes + 1)
+        XCTAssertFalse(gate.calls.contains(true), "no image may be decoded on the main thread")
+    }
+
     // MARK: - Helpers
 
     private func writePNG(gray: CGFloat, width: Int, height: Int, to url: URL) throws {
@@ -776,4 +879,54 @@ private nonisolated final class DecodeThreadLog: @unchecked Sendable {
     private var _calls: [Bool] = []
     func record(_ onMain: Bool) { lock.lock(); _calls.append(onMain); lock.unlock() }
     var calls: [Bool] { lock.lock(); defer { lock.unlock() }; return _calls }
+}
+
+/// Image decoder whose first call (or, with `blockEveryCall`, every call) blocks until `release()`,
+/// so a test can change state while a background decode is in flight. Records whether each call
+/// ran on the main thread.
+private nonisolated final class GatedDecoder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private let failFirst: Bool
+    private let blockEveryCall: Bool
+    private var _calls: [Bool] = []
+    private var _paths: [String] = []
+    private var blocked = 0
+
+    init(failFirst: Bool, blockEveryCall: Bool = false) {
+        self.failFirst = failFirst
+        self.blockEveryCall = blockEveryCall
+    }
+
+    var calls: [Bool] { lock.lock(); defer { lock.unlock() }; return _calls }
+    var paths: [String] { lock.lock(); defer { lock.unlock() }; return _paths }
+    private var blockedCount: Int { lock.lock(); defer { lock.unlock() }; return blocked }
+
+    var decode: @Sendable (String?, Data?) -> CGImage? {
+        { [self] path, data in
+            lock.lock()
+            let isFirst = _calls.isEmpty
+            // Never block the main thread: a regression that decodes there must fail, not hang.
+            let shouldBlock = (isFirst || blockEveryCall) && !Thread.isMainThread
+            _calls.append(Thread.isMainThread)
+            if let path { _paths.append(path) }
+            if shouldBlock { blocked += 1 }
+            lock.unlock()
+            if shouldBlock { gate.wait() }
+            if isFirst && failFirst { return nil }
+            return ComicLayoutViewModel.decodeImage(path: path, data: data)
+        }
+    }
+
+    func release() { gate.signal() }
+
+    func waitUntilFirstCallBlocks() async throws { try await waitUntilBlocked(calls: 1) }
+
+    func waitUntilBlocked(calls n: Int) async throws {
+        for _ in 0..<500 {
+            if blockedCount >= n { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("decoder call \(n) never happened")
+    }
 }

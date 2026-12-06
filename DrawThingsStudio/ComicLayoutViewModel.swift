@@ -68,6 +68,11 @@ final class ComicLayoutViewModel: ObservableObject {
     private var imageCache: [UUID: CGImage] = [:]
     /// Variant ids whose image could not be loaded (avoids re-reading the disk every frame).
     private var missingImages: Set<UUID> = []
+    /// Bumped when the whole image cache is cleared; background decodes started before are dropped.
+    private var imageCacheEpoch = 0
+    /// Per-variant retry counter, bumped when a variant's failed load is reset; a background decode
+    /// started before the reset is dropped so its stale result can't undo the retry.
+    private var imageRetryCounts: [UUID: Int] = [:]
     /// Decodes a variant image from its file path or stored data. Replaceable for tests.
     var imageDecoder: @Sendable (_ path: String?, _ data: Data?) -> CGImage? = { path, data in
         ComicLayoutViewModel.decodeImage(path: path, data: data)
@@ -365,7 +370,10 @@ final class ComicLayoutViewModel: ObservableObject {
             noteChanged(p.page)
         }
         // Decoded images stay cached (keyed by variant id); only retry variants that failed to load.
-        for v in scene.variants { missingImages.remove(v.id) }
+        for v in scene.variants {
+            missingImages.remove(v.id)
+            imageRetryCounts[v.id, default: 0] += 1
+        }
         objectWillChange.send()
     }
 
@@ -454,11 +462,13 @@ final class ComicLayoutViewModel: ObservableObject {
     /// no loadable approved image (not approved, or the image file/data can't be decoded).
     /// Placements whose scene is gone are skipped by the renderer, so they are not counted.
     /// Images are decoded off the main actor first (see `prefetchImages`), so this doesn't block
-    /// the UI, and the export that follows reuses them.
+    /// the UI, and the export that follows reuses them. The count itself only reads the cache and
+    /// never decodes; if the calling task is cancelled the result is meaningless.
     func placeholderPanelCount(scope: ExportScope) async -> Int {
         await prefetchImages(scope: scope)
         return exportPlacements(scope: scope).reduce(0) { count, item in
-            count + (image(for: item.scene) == nil ? 1 : 0)
+            guard let variant = item.scene.approvedVariant else { return count + 1 }
+            return count + (imageCache[variant.id] == nil ? 1 : 0)
         }
     }
 
@@ -481,25 +491,37 @@ final class ComicLayoutViewModel: ObservableObject {
 
     /// Decodes the scope's not-yet-cached approved images on a background task and stores them in
     /// the image cache (or marks them missing), so rendering the scope afterwards never decodes on
-    /// the main actor.
+    /// the main actor. State can change while a batch decodes (another variant approved, a chapter
+    /// switch, a scene asking to retry a failed image), so it repeats until a pass finds nothing
+    /// left to load; results that went stale during their decode are dropped and loaded again.
+    /// Each pass only loads what is still missing, so it ends as soon as the scope stops changing;
+    /// it also stops when the calling task is cancelled.
     func prefetchImages(scope: ExportScope) async {
+        while !Task.isCancelled, await prefetchPass(scope: scope) {}
+    }
+
+    /// One prefetch pass. Returns false when there was nothing to load.
+    private func prefetchPass(scope: ExportScope) async -> Bool {
         var seen = Set<UUID>()
-        var jobs: [(id: UUID, path: String?, data: Data?)] = []
+        var jobs: [(id: UUID, retry: Int, path: String?, data: Data?)] = []
         for item in exportPlacements(scope: scope) {
             guard let variant = item.scene.approvedVariant,
                   imageCache[variant.id] == nil, !missingImages.contains(variant.id),
                   seen.insert(variant.id).inserted else { continue }
-            jobs.append((variant.id, variant.imagePath, variant.imageData))
+            jobs.append((variant.id, imageRetryCounts[variant.id, default: 0], variant.imagePath, variant.imageData))
         }
-        guard !jobs.isEmpty else { return }
+        guard !jobs.isEmpty else { return false }
+        let epoch = imageCacheEpoch
         let decode = imageDecoder
-        let work = jobs
-        let results = await Task.detached(priority: .userInitiated) {
-            work.map { job in (job.id, decode(job.path, job.data)) }
+        let work = jobs.map { (id: $0.id, path: $0.path, data: $0.data) }
+        let images = await Task.detached(priority: .userInitiated) {
+            work.map { job in decode(job.path, job.data) }
         }.value
-        for (id, image) in results {
-            if let image { imageCache[id] = image } else { missingImages.insert(id) }
+        guard epoch == imageCacheEpoch else { return true }       // cache was cleared meanwhile
+        for (job, image) in zip(jobs, images) where imageRetryCounts[job.id, default: 0] == job.retry {
+            if let image { imageCache[job.id] = image } else { missingImages.insert(job.id) }
         }
+        return true
     }
 
     /// Pages for the scope: the current chapter, or every chapter of the project in order.
@@ -535,6 +557,7 @@ final class ComicLayoutViewModel: ObservableObject {
     func makeExportData(format: ExportFormat, scope: ExportScope) async throws -> Data {
         guard let project else { throw ComicLayoutError.noProject }
         await prefetchImages(scope: scope)
+        try Task.checkCancellation()
         let pages = exportPages(scope: scope)
         // The pages now hold the decoded images they need; drop the cache so a project-wide export
         // does not keep every chapter's images alive (the open chapter reloads lazily).
@@ -814,6 +837,8 @@ final class ComicLayoutViewModel: ObservableObject {
     private func clearImageCache() {
         imageCache.removeAll()
         missingImages.removeAll()
+        imageRetryCounts.removeAll()      // safe: the epoch bump already drops passes in flight
+        imageCacheEpoch += 1
     }
 
     /// Drops decoded images and thumbnails (chapter or project change).
