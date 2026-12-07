@@ -64,16 +64,30 @@ final class DrawThingsAssetManager: ObservableObject {
     var lastBackgroundReload: Date?
 
     /// Makes the Draw Things client used for fetches. Injectable for unit tests.
-    var makeClient: () -> any DrawThingsProvider = { AppSettings.shared.createDrawThingsClient() }
+    var makeClient: () -> any DrawThingsProvider = { DrawThingsAssetManager.makeDefaultClient() }
     /// Delay before the local list is fetched again after the endpoint changes (debounces typing).
     var endpointRefetchDelay: Duration = .milliseconds(800)
     /// Minimum time between background reloads of an unknown local list.
     var backgroundReloadInterval: TimeInterval = 30
-    /// The pending background fetch (endpoint refetch or reload), if any. Exposed for tests.
+    /// The latest background fetch (endpoint refetch or reload), if any. Exposed for tests.
     private(set) var backgroundFetch: Task<Void, Never>?
+    /// True while an endpoint refetch is waiting out `endpointRefetchDelay`.
+    private(set) var isRefetchPending = false
 
     /// True in the unit-test host, where the app must not talk to the real Draw Things.
-    static let isRunningUnitTests = NSClassFromString("XCTestCase") != nil
+    /// Xcode sets `XCTestConfigurationFilePath` in the test host's environment before launch,
+    /// so this is right even when read before the test bundle is loaded.
+    static let isRunningUnitTests = detectUnitTests(environment: ProcessInfo.processInfo.environment)
+
+    static func detectUnitTests(environment: [String: String]) -> Bool {
+        environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// The client for fetches: the configured Draw Things, or one that never connects in
+    /// the unit-test host, so background fetches there can't load the real model list.
+    static func makeDefaultClient() -> any DrawThingsProvider {
+        isRunningUnitTests ? OfflineDrawThingsClient() : AppSettings.shared.createDrawThingsClient()
+    }
 
     private init() {
         let settings = AppSettings.shared
@@ -105,19 +119,32 @@ final class DrawThingsAssetManager: ObservableObject {
         }
         guard changed else { return }
         let delay = endpointRefetchDelay
-        backgroundFetch?.cancel()
+        // Only a refetch that is still waiting is replaced. A fetch already running is left to
+        // finish (cancelling it would make its requests fail); its result is discarded because
+        // the endpoint no longer matches, and the new refetch supersedes it.
+        if isRefetchPending { backgroundFetch?.cancel() }
+        isRefetchPending = true
         backgroundFetch = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
+            self.isRefetchPending = false
             await self.fetchAssets()
         }
     }
 
+    /// Cancels an endpoint refetch that is still waiting (used by tests).
+    func cancelPendingRefetch() {
+        guard isRefetchPending else { return }
+        backgroundFetch?.cancel()
+        isRefetchPending = false
+    }
+
     /// Starts a background fetch when no local list is loaded (Draw Things was unreachable
     /// or settings changed), so the next generation can be checked. At most once per
-    /// `backgroundReloadInterval`; does nothing while a fetch is running or a list is loaded.
+    /// `backgroundReloadInterval`; does nothing while a fetch is running or pending, or a
+    /// list is loaded.
     func reloadLocalModelsIfUnknown() {
-        guard models.isEmpty, !isLoading else { return }
+        guard models.isEmpty, !isLoading, !isRefetchPending else { return }
         if let last = lastBackgroundReload, Date().timeIntervalSince(last) < backgroundReloadInterval { return }
         lastBackgroundReload = Date()
         backgroundFetch = Task { [weak self] in
@@ -154,7 +181,9 @@ final class DrawThingsAssetManager: ObservableObject {
         let connected = await client.checkConnection()
         guard isLatest() else { return }
         guard connected else {
-            lastError = "Cannot connect to Draw Things (\(client.transport.displayName))"
+            lastError = endpoint == currentEndpoint
+                ? "Cannot connect to Draw Things (\(client.transport.displayName))"
+                : "Draw Things settings changed during the model fetch; refreshing"
             setLocalModels([], from: nil)
             isLoading = false
             return
@@ -256,4 +285,19 @@ final class DrawThingsAssetManager: ObservableObject {
         }
         return filename
     }
+}
+
+/// A Draw Things client that never connects: the default for background fetches in the
+/// unit-test host, so tests never load the real Draw Things' model list.
+final class OfflineDrawThingsClient: DrawThingsProvider {
+    var transport: DrawThingsTransport { .http }
+    func checkConnection() async -> Bool { false }
+    func generateImage(
+        prompt: String, sourceImage: NSImage?, mask: NSImage?,
+        config: DrawThingsGenerationConfig, onProgress: ((GenerationProgress) -> Void)?
+    ) async throws -> [NSImage] {
+        throw DrawThingsError.connectionFailed("Offline client")
+    }
+    func fetchModels() async throws -> [DrawThingsModel] { [] }
+    func fetchLoRAs() async throws -> [DrawThingsLoRA] { [] }
 }

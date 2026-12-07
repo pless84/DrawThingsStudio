@@ -22,9 +22,12 @@ private final class ModelListProvider: DrawThingsProvider {
     var isWaiting: Bool { gate != nil }
     func release() { gate?.resume(); gate = nil }
 
+    private(set) var sawCancellation = false
+
     func checkConnection() async -> Bool {
         connectionChecks += 1
         if gated { await withCheckedContinuation { gate = $0 } }
+        sawCancellation = Task.isCancelled
         return connected
     }
     func generateImage(
@@ -62,7 +65,9 @@ final class AssetManagerLocalModelsTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        manager.cancelPendingRefetch()
         await manager.backgroundFetch?.value
+        manager.endpointRefetchDelay = .zero
         manager.makeClient = { Self.offline() }
         if manager.currentEndpoint != savedEndpoint {
             manager.endpointDidChange(to: savedEndpoint)
@@ -171,6 +176,66 @@ final class AssetManagerLocalModelsTests: XCTestCase {
 
         XCTAssertEqual(manager.localModelFilenames, ["b.ckpt"])
         XCTAssertFalse(manager.isLoading)
+    }
+
+    func testDefaultClientNeverConnectsInTheUnitTestHost() async {
+        XCTAssertTrue(DrawThingsAssetManager.isRunningUnitTests)
+        let client = DrawThingsAssetManager.makeDefaultClient()
+        XCTAssertTrue(client is OfflineDrawThingsClient)
+        let connected = await client.checkConnection()
+        XCTAssertFalse(connected)
+    }
+
+    func testUnitTestDetectionUsesTheLaunchEnvironment() {
+        // Set by Xcode before the test host launches, so the flag is right at first use.
+        XCTAssertNotNil(ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"])
+        XCTAssertTrue(DrawThingsAssetManager.detectUnitTests(environment: ["XCTestConfigurationFilePath": "/x"]))
+        XCTAssertFalse(DrawThingsAssetManager.detectUnitTests(environment: [:]))
+    }
+
+    func testReloadWaitsForAPendingEndpointRefetch() async {
+        let provider = ModelListProvider(models: ["a.ckpt"])
+        manager.makeClient = { provider }
+        manager.endpointRefetchDelay = .seconds(60)
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        let pending = manager.backgroundFetch
+        XCTAssertTrue(manager.isRefetchPending)
+
+        manager.reloadLocalModelsIfUnknown()
+        await Task.yield()
+        XCTAssertEqual(manager.backgroundFetch, pending, "the pending refetch stays the background fetch")
+        XCTAssertEqual(provider.connectionChecks, 0)
+    }
+
+    func testEndpointChangeDoesNotCancelARunningFetch() async {
+        let slow = ModelListProvider(models: ["a.ckpt"])
+        slow.gated = true
+        manager.makeClient = { slow }
+        manager.reloadLocalModelsIfUnknown()
+        let running = manager.backgroundFetch
+        for _ in 0..<1000 where !slow.isWaiting { await Task.yield() }
+        XCTAssertTrue(slow.isWaiting)
+
+        manager.endpointRefetchDelay = .seconds(60)
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        slow.release()
+        await running?.value
+
+        XCTAssertFalse(slow.sawCancellation)
+        XCTAssertEqual(manager.localModelFilenames, [], "a list from the old endpoint is not kept")
+    }
+
+    func testConnectionFailureForTheOldEndpointSaysSettingsChanged() async {
+        let slow = Self.offline()
+        slow.gated = true
+        let endpoint = manager.currentEndpoint
+        let fetch = Task { await manager.fetchAssets(using: slow, endpoint: endpoint) }
+        for _ in 0..<1000 where !slow.isWaiting { await Task.yield() }
+        manager.endpointRefetchDelay = .seconds(60)
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        slow.release()
+        await fetch.value
+        XCTAssertEqual(manager.lastError?.contains("settings changed"), true, manager.lastError ?? "nil")
     }
 
     func testListFromAnOutdatedEndpointIsNotKept() async {
