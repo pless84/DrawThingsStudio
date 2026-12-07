@@ -62,6 +62,7 @@ final class RequestLoggerTests: XCTestCase {
             contentsWhenOpened = try? String(contentsOf: url, encoding: .utf8)
             opened.fulfill()
         }
+        defer { logger.openFile = { _ in } }              // if the test failed early, a late open stays silent
 
         logger.writeQueue.suspend()                       // simulate a stalled disk
         logger.logHTTPRequest(endpoint: "/pending", body: [:])
