@@ -70,9 +70,11 @@ final class ComicScrollZoomMonitor {
 // MARK: - Page editor
 
 /// The start state of an editor drag, tied to the drag it came from by its owner (the balloon or
-/// placement dragged) and the drag's start location. SwiftUI doesn't call `onEnded` when a gesture
-/// is cancelled (the view is rebuilt, the page changes, the window loses focus), so a start left
-/// over from a cancelled drag is recognised here and replaced instead of reused.
+/// placement dragged) and the drag's start location, measured in the page's coordinate space so it
+/// stays the same while the dragged balloon or handle moves. SwiftUI doesn't call `onEnded` when a
+/// gesture is cancelled (the view is rebuilt, the page changes, the window loses focus); the
+/// editor clears starts then through `@GestureState` flags, and a start left over anyway is
+/// recognised here and replaced instead of reused.
 nonisolated struct ComicDragStart<Value> {
     let owner: UUID
     let location: CGPoint
@@ -97,6 +99,15 @@ struct ComicPageEditorView: View {
     @State private var tailStart: ComicDragStart<CGPoint>?
     @State private var panStart: ComicDragStart<CGPoint>?
     @State private var zoomStart: ComicDragStart<Double>?
+    // True while each drag runs; SwiftUI resets them when a drag ends or is cancelled.
+    @GestureState private var moveActive = false
+    @GestureState private var resizeActive = false
+    @GestureState private var tailActive = false
+    @GestureState private var panActive = false
+    @GestureState private var zoomActive = false
+
+    /// Balloon drags are measured here: the page doesn't move while a balloon or handle does.
+    private static let pageSpace = "comicPage"
     @State private var dropTargetSlot: Int?
     @State private var scrollZoom = ComicScrollZoomMonitor()
 
@@ -132,6 +143,7 @@ struct ComicPageEditorView: View {
                 }
             }
             .frame(width: pageSize.width * s, height: pageSize.height * s)
+            .coordinateSpace(.named(Self.pageSpace))
             .clipped()
             .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
             .frame(width: geo.size.width, height: geo.size.height)
@@ -144,6 +156,11 @@ struct ComicPageEditorView: View {
             }
         }
         .onDisappear { scrollZoom.stop() }
+        .onChange(of: moveActive) { _, active in if !active { moveStart = nil; vm.endBalloonGesture() } }
+        .onChange(of: resizeActive) { _, active in if !active { resizeStart = nil; vm.endBalloonGesture() } }
+        .onChange(of: tailActive) { _, active in if !active { tailStart = nil; vm.endBalloonGesture() } }
+        .onChange(of: panActive) { _, active in if !active { panStart = nil } }
+        .onChange(of: zoomActive) { _, active in if !active { zoomStart = nil } }
         .sheet(item: $editingBalloon) { balloon in
             balloonTextSheet(balloon)
         }
@@ -180,7 +197,8 @@ struct ComicPageEditorView: View {
             vm.selectedBalloon = nil
         }
         .gesture(
-            DragGesture(minimumDistance: 3)
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.pageSpace))
+                .updating($panActive) { _, active, _ in active = true }
                 .onChanged { value in
                     guard let placement else { return }
                     let (pan, isNew) = ComicDragStart.resolve(panStart, owner: placement.id,
@@ -196,6 +214,7 @@ struct ComicPageEditorView: View {
         )
         .simultaneousGesture(
             MagnifyGesture()
+                .updating($zoomActive) { _, active, _ in active = true }
                 .onChanged { value in
                     guard let placement else { return }
                     let (zoom, isNew) = ComicDragStart.resolve(zoomStart, owner: placement.id,
@@ -262,7 +281,8 @@ struct ComicPageEditorView: View {
                 .onTapGesture(count: 2) { beginEditing(b, placement: placement) }
                 .onTapGesture { select(b, placement: placement) }
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.pageSpace))
+                        .updating($moveActive) { _, active, _ in active = true }
                         .onChanged { value in
                             let (drag, isNew) = ComicDragStart.resolve(moveStart, owner: b.id,
                                                                        location: value.startLocation) { n }
@@ -284,7 +304,8 @@ struct ComicPageEditorView: View {
                 // Resize handle (bottom-right corner).
                 handle(square: true)
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.pageSpace))
+                            .updating($resizeActive) { _, active, _ in active = true }
                             .onChanged { value in
                                 let (drag, isNew) = ComicDragStart.resolve(resizeStart, owner: b.id,
                                                                            location: value.startLocation) { n }
@@ -305,7 +326,8 @@ struct ComicPageEditorView: View {
                 if b.kind != .caption {
                     handle(square: false)
                         .gesture(
-                            DragGesture(minimumDistance: 1)
+                            DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.pageSpace))
+                                .updating($tailActive) { _, active, _ in active = true }
                                 .onChanged { value in
                                     let (drag, isNew) = ComicDragStart.resolve(tailStart, owner: b.id,
                                                                                location: value.startLocation) { tail }
