@@ -174,6 +174,14 @@ final class DrawThingsAssetManager: ObservableObject {
         fetchGeneration += 1
         let generation = fetchGeneration
         let isLatest = { [unowned self] in generation == self.fetchGeneration }
+        // Settings changed during the fetch: store nothing from the old endpoint and stop.
+        // endpointDidChange already dropped its list and schedules a new fetch.
+        let stopIfEndpointChanged = { [unowned self] () -> Bool in
+            guard endpoint != self.currentEndpoint else { return false }
+            self.lastError = "Draw Things settings changed during the model fetch; refreshing"
+            self.isLoading = false
+            return true
+        }
         isLoading = true
         lastError = nil
 
@@ -192,14 +200,7 @@ final class DrawThingsAssetManager: ObservableObject {
         // Fetch models
         do {
             let fetchedModels = try await client.fetchModels()
-            guard isLatest() else { return }
-            guard endpoint == currentEndpoint else {
-                // Settings changed during the fetch; endpointDidChange schedules a new one.
-                setLocalModels([], from: nil)
-                lastError = "Draw Things settings changed during the model fetch; refreshing"
-                isLoading = false
-                return
-            }
+            guard isLatest(), !stopIfEndpointChanged() else { return }
             setLocalModels(fetchedModels, from: endpoint)
             if fetchedModels.isEmpty && client.transport == .grpc {
                 lastError = "Connected via gRPC - 0 models found. Make sure \"Enable Model Browsing\" is turned on in Draw Things settings."
@@ -215,7 +216,7 @@ final class DrawThingsAssetManager: ObservableObject {
         // Fetch LoRAs
         do {
             let fetchedLoRAs = try await client.fetchLoRAs()
-            guard isLatest() else { return }
+            guard isLatest(), !stopIfEndpointChanged() else { return }
             if !fetchedLoRAs.isEmpty {
                 loras = fetchedLoRAs
             }
@@ -223,7 +224,7 @@ final class DrawThingsAssetManager: ObservableObject {
             let loraCount = fetchedLoRAs.count
             lastError = "Connected via \(client.transport.displayName) - \(modelCount) models, \(loraCount) LoRAs"
         } catch {
-            guard isLatest() else { return }
+            guard isLatest(), !stopIfEndpointChanged() else { return }
             let prev = lastError ?? ""
             lastError = "\(prev) | LoRA fetch failed: \(error.localizedDescription)"
         }

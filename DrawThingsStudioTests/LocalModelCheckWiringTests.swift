@@ -38,7 +38,16 @@ private final class ModelListProvider: DrawThingsProvider {
         if let fetchError { throw fetchError }
         return models
     }
-    func fetchLoRAs() async throws -> [DrawThingsLoRA] { [] }
+    var loras: [DrawThingsLoRA] = []
+    var loraError: Error?
+    /// When set, fetchLoRAs waits until `release()` is called.
+    var gatedLoRAs = false
+
+    func fetchLoRAs() async throws -> [DrawThingsLoRA] {
+        if gatedLoRAs { await withCheckedContinuation { gate = $0 } }
+        if let loraError { throw loraError }
+        return loras
+    }
 }
 
 @MainActor
@@ -236,6 +245,54 @@ final class AssetManagerLocalModelsTests: XCTestCase {
         slow.release()
         await fetch.value
         XCTAssertEqual(manager.lastError?.contains("settings changed"), true, manager.lastError ?? "nil")
+    }
+
+    /// Starts a fetch whose LoRA load waits, changes the endpoint meanwhile, then lets it finish.
+    private func changeEndpointDuringLoRAFetch(_ slow: ModelListProvider) async {
+        slow.gatedLoRAs = true
+        let endpoint = manager.currentEndpoint
+        let fetch = Task { await manager.fetchAssets(using: slow, endpoint: endpoint) }
+        for _ in 0..<1000 where !slow.isWaiting { await Task.yield() }
+        XCTAssertTrue(slow.isWaiting)
+        manager.endpointRefetchDelay = .seconds(60)
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        slow.release()
+        await fetch.value
+    }
+
+    func testLoRAsFromTheOldEndpointAreNotKept() async {
+        let slow = ModelListProvider(models: ["a.ckpt"])
+        slow.loras = [DrawThingsLoRA(filename: "old_host_lora.safetensors")]
+        let fetchDate = manager.lastFetchDate
+        await changeEndpointDuringLoRAFetch(slow)
+
+        XCTAssertFalse(manager.loras.contains { $0.filename == "old_host_lora.safetensors" })
+        XCTAssertEqual(manager.localModelFilenames, [], "the model list from the old endpoint is dropped")
+        XCTAssertEqual(manager.lastError?.contains("settings changed"), true, manager.lastError ?? "nil")
+        XCTAssertEqual(manager.lastFetchDate, fetchDate)
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testFailedLoRAFetchForTheOldEndpointSaysSettingsChanged() async {
+        let slow = ModelListProvider(models: ["a.ckpt"])
+        slow.loraError = URLError(.timedOut)
+        await changeEndpointDuringLoRAFetch(slow)
+
+        XCTAssertEqual(manager.lastError, "Draw Things settings changed during the model fetch; refreshing")
+        XCTAssertEqual(manager.localModelFilenames, [])
+        XCTAssertFalse(manager.isLoading)
+    }
+
+    func testListFromAnOutdatedEndpointIsNeverStored() async {
+        let slow = ModelListProvider(models: ["a.ckpt"])
+        slow.gatedLoRAs = true
+        let fetch = Task { await manager.fetchAssets(using: slow, endpoint: "grpc://old-host:7859") }
+        // A correct fetch stops before the LoRAs; give it time to get there or finish.
+        for _ in 0..<1000 where !slow.isWaiting { await Task.yield() }
+        XCTAssertGreaterThan(slow.connectionChecks, 0)
+        XCTAssertEqual(manager.localModelFilenames, [], "not even while the LoRAs load")
+        slow.release()
+        await fetch.value
     }
 
     func testListFromAnOutdatedEndpointIsNotKept() async {
