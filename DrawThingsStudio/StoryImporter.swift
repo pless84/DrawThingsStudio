@@ -15,6 +15,8 @@ struct ImportDraft: Codable, Equatable {
     var characters: [DraftCharacter]
     var settings: [DraftSetting]
     var chapters: [DraftChapter]
+    /// Parts of the story whose cast request failed: characters and locations first named there may be missing.
+    var failedCastParts: Int = 0
 }
 
 struct DraftCharacter: Codable, Equatable, Identifiable {
@@ -39,6 +41,9 @@ struct DraftChapter: Codable, Equatable, Identifiable {
     /// The chunk of story text this chapter was generated from (enables re-running a chapter).
     var sourceText: String
     var panels: [DraftPanel]
+    /// Set when this chapter's breakdown failed during the import (it has no panels then);
+    /// a successful re-run clears it.
+    var failure: String? = nil
 }
 
 struct DraftPanel: Codable, Equatable, Identifiable {
@@ -87,6 +92,46 @@ private extension KeyedDecodingContainer {
         if let d = try? decodeIfPresent(Double.self, forKey: key) { return String(d) }
         return nil
     }
+
+    /// Element-wise array: malformed elements (null, wrong type) are skipped; a missing key or a
+    /// value that is not an array gives [].
+    func lossyArray<T: Decodable>(_ type: T.Type, _ key: Key) -> [T] {
+        (try? decodeIfPresent([LossyElement<T>].self, forKey: key))?.compactMap(\.value) ?? []
+    }
+
+    /// Like `lossyArray`, but a plain string element becomes an entry with just that name.
+    func lossyNamedArray<T: Decodable & NameOnlyInitializable>(_ type: T.Type, _ key: Key) -> [T] {
+        (try? decodeIfPresent([LossyNamed<T>].self, forKey: key))?.compactMap(\.value) ?? []
+    }
+}
+
+/// One array element that decodes to `value == nil` instead of failing the whole array.
+private struct LossyElement<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
+fileprivate protocol NameOnlyInitializable { init(nameOnly: String) }
+
+extension DraftCharacter: NameOnlyInitializable {
+    fileprivate init(nameOnly name: String) { self.init(name: name, promptFragment: "") }
+}
+
+extension DraftSetting: NameOnlyInitializable {
+    fileprivate init(nameOnly name: String) { self.init(name: name, promptFragment: "") }
+}
+
+/// A cast entry given as an object or as a bare name string; anything else decodes to nil.
+private struct LossyNamed<T: Decodable & NameOnlyInitializable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws {
+        if let s = try? decoder.singleValueContainer().decode(String.self) {
+            let name = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            value = name.isEmpty ? nil : T(nameOnly: name)
+        } else {
+            value = try? T(from: decoder)
+        }
+    }
 }
 
 extension ImportDraft {
@@ -95,6 +140,7 @@ extension ImportDraft {
         characters = (try? c.decodeIfPresent([DraftCharacter].self, forKey: .characters)) ?? []
         settings = (try? c.decodeIfPresent([DraftSetting].self, forKey: .settings)) ?? []
         chapters = (try? c.decodeIfPresent([DraftChapter].self, forKey: .chapters)) ?? []
+        failedCastParts = (try? c.decodeIfPresent(Int.self, forKey: .failedCastParts)) ?? 0
     }
 }
 
@@ -126,7 +172,9 @@ extension DraftChapter {
         id = (try? c.decodeIfPresent(UUID.self, forKey: .id)) ?? UUID()
         title = c.lenientString(.title) ?? ""
         sourceText = c.lenientString(.sourceText) ?? ""
-        panels = try c.decodeIfPresent([DraftPanel].self, forKey: .panels) ?? []
+        // Element-wise: one malformed panel (null, a string) is skipped, not fatal for the chapter.
+        panels = c.lossyArray(DraftPanel.self, .panels)
+        failure = c.lenientString(.failure)
     }
 }
 
@@ -403,9 +451,41 @@ enum LLMJSON {
 
 /// All LLM prompts used by the importer live here.
 enum StoryImportPrompts {
+    /// Longest story excerpt sent in one cast-pass request; longer stories are read in several windows.
     static let castStoryLimit = 12_000
 
-    static func cast(story: String, lorebook: String?) -> String {
+    /// The whole story as consecutive excerpts of at most `castStoryLimit` characters for the cast
+    /// pass: chapter chunks (heading kept) packed on paragraph boundaries; a longer piece is cut
+    /// into `castStoryLimit`-sized slices, so no text is left out.
+    static func castWindows(_ story: String) -> [String] {
+        var slices: [String] = []
+        for chunk in StoryChunker.chunks(story, maxChars: castStoryLimit) {
+            var rest = Substring(chunk.title.map { "\($0)\n\n\(chunk.text)" } ?? chunk.text)
+            while rest.count > castStoryLimit {
+                slices.append(String(rest.prefix(castStoryLimit)))
+                rest = rest.dropFirst(castStoryLimit)
+            }
+            if !rest.isEmpty { slices.append(String(rest)) }
+        }
+        var windows: [String] = []
+        var current = ""
+        for slice in slices {
+            if current.isEmpty {
+                current = slice
+            } else if current.count + 2 + slice.count <= castStoryLimit {
+                current += "\n\n" + slice
+            } else {
+                windows.append(current)
+                current = slice
+            }
+        }
+        if !current.isEmpty { windows.append(current) }
+        return windows
+    }
+
+    /// `known` lists the characters and settings found in earlier windows, so this window only adds new ones.
+    static func cast(story: String, lorebook: String?,
+                     known: (characters: [DraftCharacter], settings: [DraftSetting]) = ([], [])) -> String {
         var p = """
         You are adapting a piece of fiction into a comic. Read the story excerpt (and the lorebook, if given) \
         and list the recurring characters and locations.
@@ -426,6 +506,18 @@ enum StoryImportPrompts {
         """
         if let lore = lorebook?.trimmingCharacters(in: .whitespacesAndNewlines), !lore.isEmpty {
             p += "\nLOREBOOK:\n\(lore)\n"
+        }
+        if !known.characters.isEmpty || !known.settings.isEmpty {
+            let names = known.characters.map(\.name).joined(separator: ", ")
+            let places = known.settings.map(\.name).joined(separator: ", ")
+            p += """
+
+            ALREADY LISTED (from earlier parts of the story): do not list these again; list only characters \
+            and locations that are not here.
+            Characters: \(names.isEmpty ? "(none)" : names)
+            Locations: \(places.isEmpty ? "(none)" : places)
+
+            """
         }
         p += "\nSTORY:\n\(String(story.prefix(castStoryLimit)))\n\nJSON only:"
         return p
@@ -485,8 +577,9 @@ struct StoryImporter {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            characters = try c.decodeIfPresent([DraftCharacter].self, forKey: .characters) ?? []
-            settings = try c.decodeIfPresent([DraftSetting].self, forKey: .settings) ?? []
+            // Element-wise: a bare name string is accepted, any other malformed entry is skipped.
+            characters = c.lossyNamedArray(DraftCharacter.self, .characters)
+            settings = c.lossyNamedArray(DraftSetting.self, .settings)
         }
         enum CodingKeys: String, CodingKey { case characters, settings }
     }
@@ -510,12 +603,54 @@ struct StoryImporter {
         }
     }
 
-    func castPass(story: String, lorebook: String?) async throws -> (characters: [DraftCharacter], settings: [DraftSetting]) {
-        let response = try await requestJSON(CastResponse.self,
-                                             prompt: StoryImportPrompts.cast(story: story, lorebook: lorebook))
-        let chars = response.characters.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
-        let places = response.settings.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
-        return (chars, places)
+    typealias Cast = (characters: [DraftCharacter], settings: [DraftSetting])
+
+    /// Reads the whole story (in `StoryImportPrompts.castWindows`) and merges what each window finds;
+    /// the first entry of a (case-insensitive) name wins. A window that fails is skipped; the pass
+    /// throws only when every window failed. `onWindowDone(n)` fires after each window.
+    func castPass(story: String, lorebook: String?,
+                  onWindowDone: (Int) -> Void = { _ in }) async throws -> Cast {
+        try await castPass(windows: StoryImportPrompts.castWindows(story), lorebook: lorebook,
+                           onWindowDone: onWindowDone).cast
+    }
+
+    /// `failedWindows` counts the windows that were skipped because their request failed.
+    private func castPass(windows: [String], lorebook: String?,
+                          onWindowDone: (Int) -> Void) async throws -> (cast: Cast, failedWindows: Int) {
+        var cast: Cast = ([], [])
+        var seenCharacters = Set<String>(), seenSettings = Set<String>()
+        var firstError: Error?
+        var succeeded = false
+        var failedWindows = 0
+        for (i, window) in windows.enumerated() {
+            try Task.checkCancellation()
+            do {
+                let response = try await requestJSON(
+                    CastResponse.self,
+                    prompt: StoryImportPrompts.cast(story: window, lorebook: lorebook, known: cast))
+                succeeded = true
+                for c in response.characters {
+                    let key = Self.nameKey(c.name)
+                    if !key.isEmpty, seenCharacters.insert(key).inserted { cast.characters.append(c) }
+                }
+                for s in response.settings {
+                    let key = Self.nameKey(s.name)
+                    if !key.isEmpty, seenSettings.insert(key).inserted { cast.settings.append(s) }
+                }
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                firstError = firstError ?? error
+                failedWindows += 1
+            }
+            onWindowDone(i + 1)
+        }
+        if !succeeded, let firstError { throw firstError }
+        return (cast, failedWindows)
+    }
+
+    /// Case-insensitive merge key; "" for a blank name (never added).
+    private static func nameKey(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     func breakdown(chapterTitle: String?, text: String, characters: [DraftCharacter],
@@ -532,7 +667,8 @@ struct StoryImporter {
         return chapter
     }
 
-    /// Full import. `onProgress(done, total)` fires after the cast pass and after each chapter; total = chunks + 1.
+    /// Full import. `onProgress(done, total)` fires after each cast window and after each chapter;
+    /// total = cast windows + chapters.
     func importStory(_ story: String, lorebook: String?, artStyle: String,
                      onProgress: @MainActor (Int, Int) -> Void) async throws -> ImportDraft {
         guard !story.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -540,21 +676,37 @@ struct StoryImporter {
         }
         let chunks = StoryChunker.chunks(story)
         guard !chunks.isEmpty else { throw StoryImportError.emptyStory }
-        let total = chunks.count + 1
+        let windows = StoryImportPrompts.castWindows(story)
+        let total = windows.count + chunks.count
 
-        let cast = try await castPass(story: story, lorebook: lorebook)
-        onProgress(1, total)
+        let (cast, failedCastParts) = try await castPass(windows: windows, lorebook: lorebook) { done in
+            onProgress(done, total)
+        }
 
+        // A chapter that fails is kept (no panels, `failure` set) so the finished ones are not lost;
+        // it can be re-run from the review. Only when every chapter failed does the import throw.
         var chapters: [DraftChapter] = []
+        var firstError: Error?
         for (i, chunk) in chunks.enumerated() {
-            var chapter = try await breakdown(chapterTitle: chunk.title, text: chunk.text,
+            try Task.checkCancellation()
+            var chapter: DraftChapter
+            do {
+                chapter = try await breakdown(chapterTitle: chunk.title, text: chunk.text,
                                               characters: cast.characters, settings: cast.settings,
                                               artStyle: artStyle)
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
+                firstError = firstError ?? error
+                chapter = DraftChapter(title: chunk.title ?? "", sourceText: chunk.text, panels: [],
+                                       failure: error.localizedDescription)
+            }
             if chapter.title.trimmingCharacters(in: .whitespaces).isEmpty { chapter.title = "Chapter \(i + 1)" }
             chapters.append(chapter)
-            onProgress(i + 2, total)
+            onProgress(windows.count + i + 1, total)
         }
-        return ImportDraft(characters: cast.characters, settings: cast.settings, chapters: chapters)
+        if let firstError, chapters.allSatisfy({ $0.failure != nil }) { throw firstError }
+        return ImportDraft(characters: cast.characters, settings: cast.settings, chapters: chapters,
+                           failedCastParts: failedCastParts)
     }
 }
 

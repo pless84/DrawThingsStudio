@@ -166,10 +166,10 @@ final class ComicExporterTests: XCTestCase {
     }
 
     func testComicInfoStripsIllegalControlChars() {
-        let title = "A\u{0}B\u{8}C\u{B}D\u{C}E\u{E}F\u{1F}G\tH\nI\rJ"
+        let title = "A\u{0}B\u{8}C\u{B}D\u{C}E\u{E}F\u{1F}G\tH\nI\rJ\u{FFFE}K\u{FFFF}L\u{FFFD}"
         let xml = ComicExporter.comicInfoXML(meta(title: title))
-        XCTAssertTrue(xml.contains("<Title>ABCDEFG\tH\nI\rJ</Title>"))
-        for c in [0x0, 0x8, 0xB, 0xC, 0xE, 0x1F] {
+        XCTAssertTrue(xml.contains("<Title>ABCDEFG\tH\nI\rJKL\u{FFFD}</Title>"))
+        for c in [0x0, 0x8, 0xB, 0xC, 0xE, 0x1F, 0xFFFE, 0xFFFF] {
             XCTAssertFalse(xml.unicodeScalars.contains { $0.value == UInt32(c) }, "U+\(String(c, radix: 16))")
         }
     }

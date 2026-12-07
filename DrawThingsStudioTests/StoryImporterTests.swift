@@ -167,15 +167,93 @@ final class StoryImporterTests: XCTestCase {
     func testCastPassPromptIncludesLorebookAndVisualOnlyRule() async throws {
         let fake = FakeLLMProvider(responses: [castJSON])
         let importer = StoryImporter(llm: fake)
-        let story = String(repeating: "a", count: 13_000) + "TAILMARKER"
-        let cast = try await importer.castPass(story: story, lorebook: "LOREBOOK-ENTRY")
+        let cast = try await importer.castPass(story: "Mia sits in the cafe.", lorebook: "LOREBOOK-ENTRY")
         XCTAssertEqual(cast.characters.map(\.name), ["Mia Chen"])
         XCTAssertEqual(cast.settings.first?.lighting, "warm")
+        XCTAssertEqual(fake.prompts.count, 1)
         let p = fake.prompts[0]
         XCTAssertTrue(p.contains("LOREBOOK-ENTRY"))
-        XCTAssertFalse(p.contains("TAILMARKER"))
+        XCTAssertTrue(p.contains("Mia sits in the cafe."))
+        XCTAssertFalse(p.contains("ALREADY LISTED"))
         XCTAssertTrue(p.contains("JSON only"))
         XCTAssertTrue(p.lowercased().contains("visual"))
+    }
+
+    func testCastPassReadsTheWholeStoryAndMergesWindows() async throws {
+        let later = """
+        {"characters":[{"name":"mia chen","promptFragment":"dup"},{"name":"Rex Vale","promptFragment":"scar"}],
+         "settings":[{"name":"Docks","promptFragment":"wet planks"}]}
+        """
+        let fake = FakeLLMProvider(responses: [castJSON, later])
+        let importer = StoryImporter(llm: fake)
+        let limit = StoryImportPrompts.castStoryLimit
+        let story = String(repeating: "a", count: limit + 1_000) + "TAILMARKER"
+        var done: [Int] = []
+        let cast = try await importer.castPass(story: story, lorebook: "LORE") { done.append($0) }
+        XCTAssertEqual(fake.prompts.count, 2)
+        XCTAssertEqual(done, [1, 2])
+        XCTAssertFalse(fake.prompts[0].contains("TAILMARKER"))
+        XCTAssertTrue(fake.prompts[1].contains("TAILMARKER"))
+        XCTAssertTrue(fake.prompts[1].contains("LORE"))
+        XCTAssertTrue(fake.prompts[1].contains("ALREADY LISTED"))
+        XCTAssertTrue(fake.prompts[1].contains("Characters: Mia Chen"))
+        XCTAssertTrue(fake.prompts[1].contains("Locations: Cafe"))
+        XCTAssertEqual(cast.characters.map(\.name), ["Mia Chen", "Rex Vale"])
+        XCTAssertEqual(cast.characters[0].promptFragment, "young woman, short black hair, red jacket")
+        XCTAssertEqual(cast.settings.map(\.name), ["Cafe", "Docks"])
+    }
+
+    func testCastWindowFailureKeepsTheOtherWindows() async throws {
+        let limit = StoryImportPrompts.castStoryLimit
+        let story = String(repeating: "a", count: limit + 10)
+        let fake = FakeLLMProvider(responses: ["garbage", "garbage", castJSON])
+        let cast = try await StoryImporter(llm: fake).castPass(story: story, lorebook: nil)
+        XCTAssertEqual(fake.prompts.count, 3)
+        XCTAssertEqual(cast.characters.map(\.name), ["Mia Chen"])
+    }
+
+    func testCastWindowsCoverTheStoryWithinTheLimit() {
+        let limit = StoryImportPrompts.castStoryLimit
+        let para = String(repeating: "word ", count: 900)            // 4,500 chars
+        let giant = String(repeating: "g", count: limit * 2 + 5)
+        let story = "# One\n\(para)\n\n\(para)\n\n# Two\n\(para)\n\n\(giant)\n\nEND"
+        let windows = StoryImportPrompts.castWindows(story)
+        XCTAssertTrue(windows.allSatisfy { $0.count <= limit })
+        XCTAssertEqual(windows.joined().filter { $0 == "g" }.count, giant.count, "no text left out")
+        XCTAssertEqual(windows.joined().components(separatedBy: "word").count - 1, 900 * 3)
+        XCTAssertTrue(windows.joined().contains("Two"), "chapter headings are kept")
+        XCTAssertTrue(windows.last!.hasSuffix("END"))
+        XCTAssertEqual(StoryImportPrompts.castWindows("Short."), ["Short."])
+    }
+
+    func testMalformedPanelsAndCastEntriesAreSkipped() async throws {
+        let chapterJSON = """
+        {"title":"T","panels":[{"action":"A"}, null, "junk", 3, {"action":"B"}]}
+        """
+        let fake = FakeLLMProvider(responses: [chapterJSON])
+        let chapter = try await StoryImporter(llm: fake)
+            .breakdown(chapterTitle: nil, text: "x", characters: [], settings: [], artStyle: "")
+        XCTAssertEqual(chapter.panels.map(\.action), ["A", "B"])
+        XCTAssertEqual(fake.prompts.count, 1, "no retry needed")
+
+        let castReply = """
+        {"characters":["Mara", null, {"name":"Rex","promptFragment":"scar"}, 5, "  ", {"name":""}],
+         "settings":["Docks", {"name":"Cafe"}, false]}
+        """
+        let cast = try await StoryImporter(llm: FakeLLMProvider(responses: [castReply]))
+            .castPass(story: "s", lorebook: nil)
+        XCTAssertEqual(cast.characters.map(\.name), ["Mara", "Rex"])
+        XCTAssertEqual(cast.characters[1].promptFragment, "scar")
+        XCTAssertEqual(cast.settings.map(\.name), ["Docks", "Cafe"])
+    }
+
+    func testPanelsThatAreNotAnArrayRetry() async throws {
+        let fake = FakeLLMProvider(responses: ["{\"panels\":{\"action\":\"A\"}}",
+                                               "{\"panels\":[{\"action\":\"B\"}]}"])
+        let chapter = try await StoryImporter(llm: fake)
+            .breakdown(chapterTitle: nil, text: "x", characters: [], settings: [], artStyle: "")
+        XCTAssertEqual(chapter.panels.map(\.action), ["B"])
+        XCTAssertEqual(fake.prompts.count, 2)
     }
 
     // MARK: importStory
@@ -206,6 +284,68 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertEqual(progress.map(\.1), [3, 3, 3])
         XCTAssertEqual(fake.prompts.count, 3)
         XCTAssertTrue(fake.prompts[1].contains("Mia Chen"))
+    }
+
+    func testFailedChapterIsKeptAndOthersSurvive() async throws {
+        let ok1 = "{\"panels\":[{\"action\":\"A1\"}]}"
+        let ok3 = "{\"panels\":[{\"action\":\"C1\"}]}"
+        let fake = FakeLLMProvider(responses: [castJSON, ok1, "garbage", "garbage", ok3])
+        let story = "# One\nFirst.\n\n# Two\nSecond.\n\n# Three\nThird."
+        var progress: [Int] = []
+        let draft = try await StoryImporter(llm: fake)
+            .importStory(story, lorebook: nil, artStyle: "") { done, _ in progress.append(done) }
+        XCTAssertEqual(draft.chapters.map(\.title), ["One", "Two", "Three"])
+        XCTAssertEqual(draft.chapters.map { $0.panels.map(\.action) }, [["A1"], [], ["C1"]])
+        XCTAssertNil(draft.chapters[0].failure)
+        XCTAssertNotNil(draft.chapters[1].failure)
+        XCTAssertNil(draft.chapters[2].failure)
+        XCTAssertTrue(draft.chapters[1].sourceText.contains("Second."), "kept for re-running")
+        XCTAssertEqual(progress, [1, 2, 3, 4])
+    }
+
+    func testFailedCastPartIsCountedAndProgressSpansAllWindows() async throws {
+        let story = String(repeating: "a", count: StoryImportPrompts.castStoryLimit + 1_000)
+        let fake = FakeLLMProvider(responses: [castJSON, "garbage", "garbage", "{\"panels\":[{\"action\":\"A\"}]}"])
+        var progress: [(Int, Int)] = []
+        let draft = try await StoryImporter(llm: fake)
+            .importStory(story, lorebook: nil, artStyle: "") { progress.append(($0, $1)) }
+        XCTAssertEqual(draft.failedCastParts, 1)
+        XCTAssertEqual(draft.characters.map(\.name), ["Mia Chen"])
+        XCTAssertEqual(progress.map(\.0), [1, 2, 3])
+        XCTAssertEqual(progress.map(\.1), [3, 3, 3])
+
+        let clean = try await StoryImporter(llm: FakeLLMProvider(responses: [castJSON, "{\"panels\":[{\"action\":\"A\"}]}"]))
+            .importStory("Short.", lorebook: nil, artStyle: "") { _, _ in }
+        XCTAssertEqual(clean.failedCastParts, 0)
+    }
+
+    func testDraftRoundTripKeepsFailures() throws {
+        var draft = ImportDraft(characters: [], settings: [],
+                                chapters: [DraftChapter(title: "T", sourceText: "s", panels: [], failure: "boom")])
+        draft.failedCastParts = 2
+        let decoded = try JSONDecoder().decode(ImportDraft.self, from: JSONEncoder().encode(draft))
+        XCTAssertEqual(decoded.chapters.first?.failure, "boom")
+        XCTAssertEqual(decoded.failedCastParts, 2)
+    }
+
+    func testUntitledChapterGetsANumberedTitle() async throws {
+        let fake = FakeLLMProvider(responses: [castJSON, "{\"panels\":[{\"action\":\"A\"}]}", "x", "x"])
+        let draft = try await StoryImporter(llm: fake)
+            .importStory("Intro text.\n\n# Two\nSecond.", lorebook: nil, artStyle: "") { _, _ in }
+        XCTAssertEqual(draft.chapters.map(\.title), ["Chapter 1", "Two"])
+        XCTAssertNotNil(draft.chapters[1].failure)
+    }
+
+    func testImportThrowsWhenEveryChapterFails() async {
+        let fake = FakeLLMProvider(responses: [castJSON, "garbage", "garbage"])
+        do {
+            _ = try await StoryImporter(llm: fake).importStory("Just one chapter.", lorebook: nil, artStyle: "") { _, _ in }
+            XCTFail("expected throw")
+        } catch let error as StoryImportError {
+            guard case .invalidJSON = error else { return XCTFail("wrong error \(error)") }
+        } catch {
+            XCTFail("wrong error type \(error)")
+        }
     }
 
     func testEmptyStoryThrows() async {

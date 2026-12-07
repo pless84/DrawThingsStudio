@@ -118,6 +118,7 @@ final class StoryImportViewModel: ObservableObject {
                 guard let self, self.isCurrent(token) else { return }
                 if var d = self.draft, let idx = d.chapters.firstIndex(where: { $0.id == id }) {
                     d.chapters[idx].panels = fresh.panels
+                    d.chapters[idx].failure = nil
                     self.draft = d
                 }
             } catch {
@@ -220,7 +221,8 @@ final class StoryImportViewModel: ObservableObject {
     // MARK: Draft editing
 
     func mergeCharacter(_ from: UUID, into: UUID) {
-        guard from != into, var d = draft,
+        // Not during a re-run: it was started with the old cast and would bring the name back.
+        guard !isBusy, from != into, var d = draft,
               let source = d.characters.first(where: { $0.id == from }),
               let target = d.characters.first(where: { $0.id == into }) else { return }
         func same(_ a: String, _ b: String) -> Bool {
@@ -293,7 +295,7 @@ final class StoryImportViewModel: ObservableObject {
     /// Deletes a character and removes it from panel `characters`. Dialogue lines are kept; their
     /// speaker names stay as-is (they become unmatched speakers).
     func deleteCharacter(id: UUID) {
-        guard var d = draft, let c = d.characters.first(where: { $0.id == id }) else { return }
+        guard !isBusy, var d = draft, let c = d.characters.first(where: { $0.id == id }) else { return }
         for ci in d.chapters.indices {
             for pi in d.chapters[ci].panels.indices {
                 d.chapters[ci].panels[pi].characters.removeAll { Self.same($0, c.name) }
@@ -523,6 +525,14 @@ struct StoryImportSheet: View {
     private var charactersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             NeuSectionHeader("Characters (\(draftBinding.wrappedValue.characters.count))", icon: "person.2")
+            let failedParts = draftBinding.wrappedValue.failedCastParts
+            if failedParts > 0 {
+                Label("\(failedParts) part\(failedParts == 1 ? "" : "s") of the story could not be scanned for "
+                      + "characters and locations, so some may be missing.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundColor(.orange)
+                    .accessibilityIdentifier("storyImport.failedCastParts")
+            }
             ForEach(draftBinding.characters) { $character in
                 HStack(alignment: .top, spacing: 8) {
                     CommitTextField(title: "Name", value: character.name,
@@ -575,9 +585,22 @@ struct StoryImportSheet: View {
     private var chaptersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             NeuSectionHeader("Chapters (\(draftBinding.wrappedValue.chapters.count))", icon: "book")
+            let failed = draftBinding.wrappedValue.chapters.filter { $0.failure != nil }.count
+            if failed > 0 {
+                Label("\(failed) chapter\(failed == 1 ? "" : "s") could not be broken into panels. Re-run "
+                      + "\(failed == 1 ? "it" : "them") before creating, or \(failed == 1 ? "it" : "they") will be empty.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundColor(.orange)
+                    .accessibilityIdentifier("storyImport.failedChapters")
+            }
             ForEach(draftBinding.chapters) { $chapter in
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 6) {
+                        if let failure = chapter.failure {
+                            Text(failure)
+                                .font(.caption).foregroundColor(.orange)
+                                .textSelection(.enabled)
+                        }
                         ForEach(Array(chapter.panels.enumerated()), id: \.element.id) { index, panel in
                             HStack(alignment: .top, spacing: 8) {
                                 Text("\(index + 1).").foregroundColor(.neuTextSecondary)
@@ -603,8 +626,14 @@ struct StoryImportSheet: View {
                     HStack {
                         TextField("Title", text: $chapter.title)
                             .textFieldStyle(.roundedBorder).frame(maxWidth: 280)
-                        Text("\(chapter.panels.count) panels")
-                            .font(.caption).foregroundColor(.neuTextSecondary)
+                        if chapter.failure != nil {
+                            Label("Failed", systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundColor(.orange)
+                                .help(chapter.failure ?? "")
+                        } else {
+                            Text("\(chapter.panels.count) panels")
+                                .font(.caption).foregroundColor(.neuTextSecondary)
+                        }
                         Spacer()
                         if vm.rerunningChapterID == chapter.id {
                             ProgressView().controlSize(.small)

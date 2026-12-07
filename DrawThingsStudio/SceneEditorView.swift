@@ -607,11 +607,48 @@ struct SceneEditorView: View {
 
 // MARK: - Structured Dialogue Editor
 
+/// View identities for the dialogue rows (lines are stored without ids). Kept in step with adds and
+/// removals, so removing one row does not hand the other rows (and a focused field) new identities.
+struct DialogueRowIDs: Equatable {
+    private(set) var ids: [UUID] = []
+
+    /// Matches `count` after an outside change: missing ids are appended, extra ones dropped from the end.
+    mutating func sync(count: Int) {
+        if ids.count > count { ids.removeLast(ids.count - count) }
+        while ids.count < count { ids.append(UUID()) }
+    }
+
+    /// Call before removing line `index` from the scene.
+    mutating func remove(at index: Int) {
+        if ids.indices.contains(index) { ids.remove(at: index) }
+    }
+
+    /// Fresh ids, e.g. when the editor switches to another scene.
+    mutating func reset(count: Int) {
+        ids = (0..<count).map { _ in UUID() }
+    }
+
+    /// The row's id; before the first sync the index stands in.
+    func id(at index: Int) -> AnyHashable {
+        ids.indices.contains(index) ? AnyHashable(ids[index]) : AnyHashable(index)
+    }
+}
+
 /// Edits `scene.dialogueLines`: one row per line with speaker, text and balloon kind.
 /// Legacy free-text dialogue (no JSON) is shown read-only with a "Convert" action.
 struct DialogueLinesEditor: View {
     @Bindable var scene: StoryScene
     let characters: [StoryCharacter]
+    @State private var rowIDs = DialogueRowIDs()
+
+    private struct Row: Identifiable {
+        let id: AnyHashable
+        let index: Int
+    }
+
+    private var rows: [Row] {
+        scene.dialogueLines.indices.map { Row(id: rowIDs.id(at: $0), index: $0) }
+    }
 
     private static let otherTag = "other"
     private static let kinds: [BalloonKind] = [.speech, .thought, .shout]
@@ -668,11 +705,14 @@ struct DialogueLinesEditor: View {
                     .font(.caption)
                     .foregroundColor(.neuTextSecondary)
             } else {
-                ForEach(Array(scene.dialogueLines.indices), id: \.self) { index in
-                    row(index)
+                ForEach(rows) { row in
+                    self.row(row.index)
                 }
             }
         }
+        .onAppear { rowIDs.sync(count: scene.dialogueLines.count) }
+        .onChange(of: scene.dialogueLinesJSON) { _, _ in rowIDs.sync(count: scene.dialogueLines.count) }
+        .onChange(of: scene.id) { _, _ in rowIDs.reset(count: scene.dialogueLines.count) }
     }
 
     private func row(_ index: Int) -> some View {
@@ -708,6 +748,7 @@ struct DialogueLinesEditor: View {
             Button {
                 var lines = scene.dialogueLines
                 guard lines.indices.contains(index) else { return }
+                rowIDs.remove(at: index)
                 lines.remove(at: index)
                 scene.dialogueLines = lines
             } label: {

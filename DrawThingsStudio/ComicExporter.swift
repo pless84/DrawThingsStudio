@@ -125,7 +125,7 @@ nonisolated enum ComicExporter {
 
     /// XML-escapes per Unicode scalar (so "&" followed by a combining mark is still escaped) and
     /// drops control characters that are illegal in XML 1.0 (U+0000–U+0008, U+000B, U+000C,
-    /// U+000E–U+001F). Tab, LF and CR are kept.
+    /// U+000E–U+001F) and the noncharacters U+FFFE and U+FFFF. Tab, LF and CR are kept.
     private static func escape(_ s: String) -> String {
         var out = String.UnicodeScalarView()
         for scalar in s.unicodeScalars {
@@ -137,7 +137,7 @@ nonisolated enum ComicExporter {
             case "'": out.append(contentsOf: "&apos;".unicodeScalars)
             case "\t", "\n", "\r": out.append(scalar)
             default:
-                if scalar.value < 0x20 { continue }
+                if scalar.value < 0x20 || scalar.value == 0xFFFE || scalar.value == 0xFFFF { continue }
                 out.append(scalar)
             }
         }

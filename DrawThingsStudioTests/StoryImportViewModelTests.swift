@@ -118,6 +118,28 @@ final class StoryImportViewModelTests: XCTestCase {
         XCTAssertFalse(vm.isBusy)
     }
 
+    func testMergeAndDeleteIgnoredWhileBusy() {
+        let (vm, d) = makeVM()
+        vm.rerunningChapterID = d.chapters[0].id
+        vm.mergeCharacter(d.characters[1].id, into: d.characters[0].id)
+        vm.deleteCharacter(id: d.characters[0].id)
+        XCTAssertEqual(vm.draft, d)
+        vm.rerunningChapterID = nil
+        vm.deleteCharacter(id: d.characters[0].id)
+        XCTAssertEqual(vm.draft?.characters.map(\.name), ["Tomas"])
+    }
+
+    func testSuccessfulRerunClearsChapterFailure() async throws {
+        let failed = DraftChapter(title: "One", sourceText: "a", panels: [], failure: "boom")
+        let fake = FakeLLMProvider(responses: ["{\"panels\":[{\"action\":\"A\"}]}"])
+        let vm = StoryImportViewModel(llmFactory: { fake })
+        vm.phase = .review(ImportDraft(characters: [], settings: [], chapters: [failed]))
+        vm.rerunChapter(id: failed.id)
+        try await waitFor { !vm.isBusy }
+        XCTAssertEqual(vm.draft?.chapters[0].panels.map(\.action), ["A"])
+        XCTAssertNil(vm.draft?.chapters[0].failure)
+    }
+
     func testRenamesIgnoredWhileBusy() {
         let (vm, d) = makeVM()
         vm.rerunningChapterID = d.chapters[0].id

@@ -78,4 +78,28 @@ final class ComicDataModelTests: XCTestCase {
         XCTAssertEqual(p.comicDPI, 300)
         XCTAssertFalse(p.comicReadingRTL)
     }
+
+    // MARK: - Dialogue row ids
+
+    func testDialogueRowIDsStayStableWhenARowIsRemoved() {
+        var rows = DialogueRowIDs()
+        XCTAssertEqual(rows.id(at: 1), AnyHashable(1), "index stands in before the first sync")
+        rows.sync(count: 3)
+        let before = (0..<3).map { rows.id(at: $0) }
+        XCTAssertEqual(Set(before).count, 3)
+        rows.remove(at: 1)
+        rows.sync(count: 2)                               // the scene now has two lines
+        XCTAssertEqual([rows.id(at: 0), rows.id(at: 1)], [before[0], before[2]])
+        rows.sync(count: 3)                               // a line was added
+        XCTAssertEqual(rows.id(at: 1), before[2])
+        XCTAssertFalse(before.contains(rows.id(at: 2)))
+        rows.sync(count: 1)
+        XCTAssertEqual(rows.ids.count, 1)
+        XCTAssertEqual(rows.id(at: 0), before[0])
+        rows.remove(at: 5)                                // out of range: ignored
+        XCTAssertEqual(rows.ids.count, 1)
+        rows.reset(count: 2)
+        XCTAssertEqual(rows.ids.count, 2)
+        XCTAssertNotEqual(rows.id(at: 0), before[0])
+    }
 }
