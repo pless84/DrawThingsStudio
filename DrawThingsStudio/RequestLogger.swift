@@ -21,8 +21,10 @@ final class RequestLogger {
     }
 
     /// Logger writing to `logFileURL` (tests use a temporary file; the app uses `shared`).
-    init(logFileURL: URL?) {
+    /// `scheduleOpenTimeout` is for tests only: see `TimeoutScheduler`.
+    init(logFileURL: URL?, scheduleOpenTimeout: @escaping TimeoutScheduler = RequestLogger.mainThreadTimeout) {
         self.logFileURL = logFileURL
+        self.scheduleOpenTimeout = scheduleOpenTimeout
         if let url = logFileURL, !FileManager.default.fileExists(atPath: url.path) {
             try? "DrawThingsStudio Request Log\n".write(to: url, atomically: true, encoding: .utf8)
         }
@@ -106,12 +108,18 @@ final class RequestLogger {
     var openLogTimeout: TimeInterval = 2
 
     /// Schedules the "Open log" timeout fallback: runs `fire` on the main actor after `delay`.
-    /// Test-only seam: tests replace it to fire the fallback themselves instead of racing a real
-    /// timer; app code must not. `fire` is main-actor isolated, so the compiler flags a call off the
-    /// main actor (a warning in Swift 5 mode, an error in Swift 6).
-    var scheduleOpenTimeout: (_ delay: TimeInterval, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void = { delay, fire in
+    /// A test seam: tests pass their own to `init` and fire the fallback themselves instead of racing
+    /// a real timer. It is fixed when the logger is created, so the app's `shared` logger always uses
+    /// `mainThreadTimeout`. `fire` is main-actor isolated, so the compiler flags a call off the main
+    /// actor (a warning in Swift 5 mode, an error in Swift 6).
+    typealias TimeoutScheduler = (_ delay: TimeInterval, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void
+
+    /// The real fallback timer: runs `fire` on the main thread after `delay`.
+    static let mainThreadTimeout: TimeoutScheduler = { delay, fire in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(fire) }
     }
+
+    private let scheduleOpenTimeout: TimeoutScheduler
 
     /// The "Open log" request waiting for pending writes, if any (main actor only).
     private var pendingOpenID: UUID?

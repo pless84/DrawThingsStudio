@@ -53,8 +53,8 @@ final class RequestLoggerTests: XCTestCase {
     /// the file once those writes have landed, so it shows them. The timeout fallback is disabled
     /// here, so only the queued open can open the file, however slowly the system runs the writes.
     func testOpenLogDoesNotBlockAndOpensAfterPendingWrites() throws {
-        let logger = RequestLogger(logFileURL: logURL)
-        logger.scheduleOpenTimeout = { _, _ in }          // no fallback: only the queued open counts
+        let logger = RequestLogger(logFileURL: logURL,
+                                   scheduleOpenTimeout: { _, _ in })   // no fallback: only the queued open counts
         var contentsWhenOpened: String?
         let opened = expectation(description: "log opened")
         logger.openFile = { [logURL] url in
@@ -87,14 +87,13 @@ final class RequestLoggerTests: XCTestCase {
     /// When the pending writes land first, the log opens then, and the timeout fallback firing later
     /// must not open it a second time. The test fires the fallback itself, after the open.
     func testOpenLogTimeoutAfterOpenDoesNotOpenAgain() throws {
-        let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 7                         // not the default, so the delay check below means something
         var scheduledDelay: TimeInterval?
         var fireTimeout: (@MainActor @Sendable () -> Void)?
-        logger.scheduleOpenTimeout = { delay, fire in
+        let logger = RequestLogger(logFileURL: logURL) { delay, fire in
             scheduledDelay = delay
             fireTimeout = fire
         }
+        logger.openLogTimeout = 7                         // not the default, so the delay check below means something
         var opens = 0
         logger.openFile = { _ in opens += 1 }
 
@@ -111,8 +110,8 @@ final class RequestLoggerTests: XCTestCase {
     /// Clicking "Open log" several times while an open is still pending opens the log once; a click
     /// after that open has happened opens it again.
     func testRepeatedOpenLogClicksWhilePendingOpenOnce() throws {
-        let logger = RequestLogger(logFileURL: logURL)
-        logger.scheduleOpenTimeout = { _, _ in }          // no fallback: only the queued opens count
+        let logger = RequestLogger(logFileURL: logURL,
+                                   scheduleOpenTimeout: { _, _ in })   // no fallback: only the queued opens count
         var opens = 0
         logger.openFile = { _ in opens += 1 }
 
@@ -134,7 +133,10 @@ final class RequestLoggerTests: XCTestCase {
     /// open uses the real main-thread timer, which fires however slowly the system runs the write
     /// queue; the later steps wait for that queue to drain.
     func testOpenLogOpensAfterTimeoutWhenDiskHangs() throws {
-        let logger = RequestLogger(logFileURL: logURL)
+        var realTimer = true                              // switched off before the last click
+        let logger = RequestLogger(logFileURL: logURL) { delay, fire in
+            if realTimer { RequestLogger.mainThreadTimeout(delay, fire) }
+        }
         logger.openLogTimeout = 0.2
         var opens = 0
         let opened = expectation(description: "log opened despite the hung disk")
@@ -156,10 +158,35 @@ final class RequestLoggerTests: XCTestCase {
         drain(logger)
         XCTAssertEqual(opens, 1, "the late, queued open must not open the log a second time")
 
-        logger.scheduleOpenTimeout = { _, _ in }          // the next click must open by the queued path
+        realTimer = false                                 // the next click must open by the queued path
         logger.openLog()
         drain(logger)
         XCTAssertEqual(opens, 2, "the next click works normally once the disk has recovered")
+    }
+
+    /// A logger created without a scheduler, like the app's `shared` one, uses the real main-thread
+    /// timer: with the disk hung, "Open log" still opens the log, on the main thread.
+    func testDefaultLoggerUsesTheRealTimeoutTimer() throws {
+        let logger = RequestLogger(logFileURL: logURL)
+        logger.openLogTimeout = 0.2
+        var opens = 0
+        let opened = expectation(description: "log opened by the real timer")
+        logger.openFile = { _ in
+            XCTAssertTrue(Thread.isMainThread)
+            opens += 1
+            if opens == 1 { opened.fulfill() }
+        }
+
+        logger.writeQueue.suspend()                       // hung disk: only the timer can open the log
+        var resumed = false
+        defer { if !resumed { logger.writeQueue.resume() } }   // a suspended queue must not be released
+        logger.openLog()
+        wait(for: [opened], timeout: 3)
+
+        logger.writeQueue.resume()                        // let the late, queued open run inside this test
+        resumed = true
+        drain(logger)
+        XCTAssertEqual(opens, 1)
     }
 
     func testEntryLoggedAfterClearIsKept() throws {
