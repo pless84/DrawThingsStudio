@@ -126,4 +126,63 @@ final class ComicAutoLayoutTests: XCTestCase {
         XCTAssertEqual(b[1].frame.minX, 0.45, accuracy: 1e-9)
         XCTAssertTrue(ComicAutoLayout.nonBlankDialogue(lines).map(\.text) == ["Hi", "Bye"])
     }
+
+    /// A stack too tall even at the widest width is shrunk to fit: every balloon stays inside the
+    /// panel, in order, without overlapping, and keeps its height relative to the others.
+    func testTallStackShrinksToFitThePanel() {
+        let long = String(repeating: "word ", count: 30)              // 150 chars -> 3 rows at 0.9
+        let lines = (0..<8).map { _ in DialogueLine(speakerCharacterId: nil, speakerName: "A", text: long, kind: .speech) }
+        let b = ComicAutoLayout.planBalloons(narration: String(repeating: "n", count: 120),   // 2 rows
+                                             dialogue: lines, rtl: false)
+        XCTAssertEqual(b.count, 9)
+        XCTAssertEqual(b[0].frame.minY, 0.03, accuracy: 1e-9)
+        for x in b {
+            XCTAssertEqual(x.frame.width, 0.9, accuracy: 1e-9, "widened before shrinking")
+            XCTAssertGreaterThanOrEqual(x.frame.minX, 0)
+            XCTAssertLessThanOrEqual(x.frame.maxX, 1 + 1e-9)
+            XCTAssertGreaterThan(x.frame.height, 0)
+            XCTAssertLessThanOrEqual(x.frame.maxY, 0.97 + 1e-9)
+            XCTAssertGreaterThanOrEqual(x.tail.y, x.frame.maxY - 1e-9, "tail points below the balloon")
+            XCTAssertLessThanOrEqual(x.tail.y, 1)
+        }
+        for i in 1..<b.count {
+            XCTAssertGreaterThan(b[i].frame.minY, b[i - 1].frame.maxY - 1e-9)
+        }
+        XCTAssertEqual(b[1].frame.height / b[0].frame.height, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(b[8].frame.maxY, 0.97, accuracy: 1e-9, "the shrunk stack fills the panel")
+    }
+
+    /// A stack that fits once widened is widened, not shrunk (the renderer would regrow shrunk
+    /// balloons whose text no longer fits, and they would overlap).
+    func testStackTooTallAtHalfWidthIsWidenedNotShrunk() {
+        let long = String(repeating: "word ", count: 30)              // 4 rows at 0.5, 3 at 0.7
+        let lines = (0..<3).map { _ in DialogueLine(speakerCharacterId: nil, speakerName: "A", text: long, kind: .speech) }
+        let b = ComicAutoLayout.planBalloons(narration: nil, dialogue: lines, rtl: false)
+        XCTAssertEqual(b.map(\.frame.width), [0.7, 0.7, 0.7])
+        for x in b { XCTAssertEqual(x.frame.height, 0.24, accuracy: 1e-9) }
+        XCTAssertEqual(b[1].frame.minY, b[0].frame.maxY + 0.02, accuracy: 1e-9)
+        XCTAssertEqual(b[0].frame.minX, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(b[1].frame.maxX, 0.95, accuracy: 1e-9, "alternate balloons sit right")
+        let rtl = ComicAutoLayout.planBalloons(narration: nil, dialogue: lines, rtl: true)
+        XCTAssertEqual(rtl[0].frame.maxX, 0.95, accuracy: 1e-9)
+        XCTAssertEqual(rtl[1].frame.minX, 0.05, accuracy: 1e-9)
+    }
+
+    func testCaptionTextIsTrimmedNarration() {
+        let b = ComicAutoLayout.planBalloons(narration: "\n\n  Meanwhile...\n", dialogue: [], rtl: false)
+        XCTAssertEqual(b.map(\.text), ["Meanwhile..."])
+    }
+
+    func testWhitespaceNarrationGetsNoCaption() {
+        let lines = [DialogueLine(speakerCharacterId: nil, speakerName: "A", text: "Hi", kind: .speech)]
+        for n in ["", "   ", "\n\t "] {
+            let slots = ComicAutoLayout.planBalloonSlots(narration: n, dialogue: lines, rtl: false)
+            XCTAssertEqual(slots.count, 1, n.debugDescription)
+            XCTAssertEqual(slots.first??.kind, .speech, n.debugDescription)
+            XCTAssertEqual(slots.first??.frame.minY ?? 0, 0.03, accuracy: 1e-9, n.debugDescription)
+        }
+        XCTAssertFalse(ComicAutoLayout.hasNarration(nil))
+        XCTAssertFalse(ComicAutoLayout.hasNarration(" \n"))
+        XCTAssertTrue(ComicAutoLayout.hasNarration(" a "))
+    }
 }

@@ -387,6 +387,19 @@ final class ComicLayoutViewModel: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Called just before a chapter is deleted: if it is the open chapter, it is closed now, so the
+    /// editor never shows (or edits) the deleted chapter's pages before the selection catches up.
+    func chapterWillBeDeleted(_ deleted: StoryChapter) {
+        if chapter?.id == deleted.id { chapter = nil }
+    }
+
+    /// Called just before a project is deleted: if it is the open project, it and its chapter are closed.
+    func projectWillBeDeleted(_ deleted: StoryProject) {
+        guard selectedProject?.id == deleted.id || chapter?.project?.id == deleted.id else { return }
+        chapter = nil
+        selectedProject = nil
+    }
+
     // MARK: - Rendering
 
     func renderable(_ page: ComicPage) -> RenderablePage {
@@ -426,17 +439,15 @@ final class ComicLayoutViewModel: ObservableObject {
         return image
     }
 
-    /// The one decoding rule for panel images: the file at `path` if given, else `data`.
+    /// The one decoding rule for panel images: the file at `path` if given and decodable, else
+    /// `data`, so a panel shows the stored copy when the file is missing or unreadable.
     nonisolated static func decodeImage(path: String?, data: Data?) -> CGImage? {
-        let source: CGImageSource?
-        if let path {
-            source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil)
-        } else if let data {
-            source = CGImageSourceCreateWithData(data as CFData, nil)
-        } else {
-            source = nil
+        if let path,
+           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            return image
         }
-        guard let source else { return nil }
+        guard let data, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
@@ -681,7 +692,7 @@ final class ComicLayoutViewModel: ObservableObject {
     ///
     /// Each planned balloon records its source: role ("narration" | "dialogue"), and for dialogue
     /// the line's text, ordinal and the line count. A user-edited balloon claims one planned item:
-    /// 1. narration role -> the narration caption, if narration is non-empty;
+    /// 1. narration role -> the narration caption, if narration is not blank;
     /// 2. dialogue role -> an unclaimed line with the same text (nearest ordinal wins), so
     ///    inserting/removing lines or adding/clearing narration does not shift the match;
     /// 3. else the line at the same ordinal, only if the line count is unchanged (the scene line's
@@ -697,11 +708,11 @@ final class ComicLayoutViewModel: ObservableObject {
     /// appears when the user types into the line again.
     private func rebuildBalloons(_ placement: ComicPanelPlacement, scene: StoryScene) {
         noteChanged(placement.page)
-        let narration = scene.narratorText ?? ""
         let dialogue = scene.dialogueLines
         let planned = ComicAutoLayout.planBalloonSlots(narration: scene.narratorText, dialogue: dialogue,
                                                        rtl: rtl(placement.page?.chapter ?? chapter))
-        let offset = narration.isEmpty ? 0 : 1      // planned index of dialogue ordinal 0
+        // Planned index of dialogue ordinal 0 (same narration rule as planBalloonSlots).
+        let offset = ComicAutoLayout.hasNarration(scene.narratorText) ? 1 : 0
 
         let stale = placement.balloons.filter { !$0.userEdited }
         if let b = selectedBalloon, stale.contains(where: { $0.id == b.id }) { selectedBalloon = nil }

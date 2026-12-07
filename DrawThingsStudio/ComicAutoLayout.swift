@@ -111,36 +111,60 @@ enum ComicAutoLayout {
         planBalloonSlots(narration: narration, dialogue: dialogue, rtl: rtl).compactMap { $0 }
     }
 
-    /// One slot per source item: the narration caption (if narration is non-empty), then one per
+    /// Narration gets a caption only if it is not blank after trimming.
+    static func hasNarration(_ narration: String?) -> Bool {
+        !(narration ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// One slot per source item: the narration caption (if `hasNarration`), then one per
     /// dialogue line in order. Blank lines keep their slot but get no balloon (nil), so slot
     /// indexes line up with dialogue ordinals; stacking and left/right alternation follow the
-    /// visible balloons only.
+    /// visible balloons only. The caption text is the trimmed narration.
+    ///
+    /// Balloons stack from y 0.03 and must end by y 0.97. They are 0.5 wide; a stack too tall for
+    /// that is widened (0.7, then 0.9) so each balloon needs fewer rows. Only a stack too tall
+    /// even at 0.9 is shrunk (heights and gaps alike) to fit; the renderer may then regrow a
+    /// balloon whose text no longer fits at its minimum font size.
     static func planBalloonSlots(narration: String?, dialogue: [DialogueLine], rtl: Bool) -> [PlannedBalloon?] {
+        let top = 0.03, bottom = 0.97, gap = 0.02
+
+        /// About 40 characters per row at width 0.5; each row is 0.08 of the panel height.
+        func height(_ text: String, width: Double) -> Double {
+            0.08 * Double(max(1, Int((Double(text.count) / (80 * width)).rounded(.up))))
+        }
+
+        let caption = hasNarration(narration)
+            ? narration?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let visibleTexts = (caption.map { [$0] } ?? []) + dialogue.filter { !isBlank($0) }.map(\.text)
+        func stackHeight(_ width: Double) -> Double {
+            visibleTexts.map { height($0, width: width) }.reduce(0, +)
+                + gap * Double(max(0, visibleTexts.count - 1))
+        }
+        let width = [0.5, 0.7].first { stackHeight($0) <= bottom - top } ?? 0.9
+        let total = stackHeight(width)
+        let scale = total > bottom - top ? (bottom - top) / total : 1
+
         var out: [PlannedBalloon?] = []
-        var y = 0.03
-        let width = 0.5
+        var y = top
 
         func mirrored(_ x: Double) -> Double { rtl ? 1 - x - width : x }
 
-        func height(_ text: String) -> Double {
-            0.08 * Double(max(1, Int((Double(text.count) / 40).rounded(.up))))
-        }
-
         func make(kind: BalloonKind, text: String, speaker: String?, x: Double) -> PlannedBalloon {
-            let frame = CGRect(x: mirrored(x), y: y, width: width, height: height(text))
-            let tail = CGPoint(x: frame.midX, y: min(frame.maxY + 0.12, 0.95))
-            y = Double(frame.maxY) + 0.02
+            let frame = CGRect(x: mirrored(x), y: y, width: width, height: height(text, width: width) * scale)
+            // The tail points below the balloon, at most to 0.95 unless the balloon ends lower.
+            let tail = CGPoint(x: frame.midX, y: min(frame.maxY + 0.12, max(0.95, frame.maxY + 0.03)))
+            y = Double(frame.maxY) + gap * scale
             return PlannedBalloon(kind: kind, text: text, speakerName: speaker, frame: frame, tail: tail)
         }
 
-        if let n = narration, !n.isEmpty {
-            out.append(make(kind: .caption, text: n, speaker: nil, x: 0.03))
+        if let caption {
+            out.append(make(kind: .caption, text: caption, speaker: nil, x: 0.03))
         }
         var visible = 0
         for line in dialogue {
             guard !isBlank(line) else { out.append(nil); continue }
             let speaker = line.speakerName.isEmpty ? nil : line.speakerName
-            out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: visible % 2 == 0 ? 0.05 : 0.45))
+            out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: visible % 2 == 0 ? 0.05 : 0.95 - width))
             visible += 1
         }
         return out

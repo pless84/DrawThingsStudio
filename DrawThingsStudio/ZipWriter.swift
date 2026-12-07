@@ -19,10 +19,28 @@ nonisolated struct ZipWriter {
         let dosDate: UInt16
     }
 
+    /// Why a file could not be added or the archive finished (stored ZIP, no ZIP64).
+    enum Error: Swift.Error, Equatable {
+        case nameTooLong
+        case tooManyEntries
+        case archiveTooLarge
+    }
+
     private var body = Data()
     private var entries: [Entry] = []
+    private let maxArchiveSize: Int
+    private let maxEntries: Int
 
-    init() {}
+    /// The limits default to what a ZIP without ZIP64 can hold (65,534 entries: a count of 0xFFFF
+    /// marks a ZIP64 archive); tests pass smaller ones.
+    init(maxArchiveSize: Int = Int(UInt32.max), maxEntries: Int = Int(UInt16.max) - 1) {
+        self.maxArchiveSize = maxArchiveSize
+        self.maxEntries = maxEntries
+    }
+
+    private static let localHeaderSize = 30
+    private static let centralHeaderSize = 46
+    private static let endRecordSize = 22
 
     // MARK: - CRC-32 (IEEE, poly 0xEDB88320)
 
@@ -40,12 +58,15 @@ nonisolated struct ZipWriter {
 
     // MARK: - Writing
 
-    mutating func addFile(name: String, data: Data) {
+    /// Throws, leaving the archive unchanged, if the name is too long, there are already
+    /// `maxEntries` files, or the file would take the entries past `maxArchiveSize`.
+    mutating func addFile(name: String, data: Data) throws {
         let nameData = Data(name.utf8)
-        precondition(nameData.count <= Int(UInt16.max), "ZipWriter: file name too long")
-        precondition(entries.count < Int(UInt16.max), "ZipWriter: too many entries (no ZIP64)")
-        precondition(data.count <= Int(UInt32.max) && body.count <= Int(UInt32.max),
-                     "ZipWriter: archive exceeds 4 GB (no ZIP64)")
+        guard nameData.count <= Int(UInt16.max) else { throw Error.nameTooLong }
+        guard entries.count < maxEntries else { throw Error.tooManyEntries }
+        guard body.count + Self.localHeaderSize + nameData.count + data.count <= maxArchiveSize else {
+            throw Error.archiveTooLarge
+        }
         let (dosTime, dosDate) = Self.dosDateTime(Date())
         let entry = Entry(name: nameData, crc: Self.crc32(data), size: UInt32(data.count),
                           offset: UInt32(body.count), dosTime: dosTime, dosDate: dosDate)
@@ -63,11 +84,15 @@ nonisolated struct ZipWriter {
         body.appendLE16(0)               // extra length
         body.append(nameData)
         body.append(data)
-        precondition(body.count <= Int(UInt32.max), "ZipWriter: archive exceeds 4 GB (no ZIP64)")
         entries.append(entry)
     }
 
-    func finalize() -> Data {
+    /// Throws `archiveTooLarge` if the central directory takes the archive past `maxArchiveSize`.
+    func finalize() throws -> Data {
+        let centralSize = entries.reduce(0) { $0 + Self.centralHeaderSize + $1.name.count }
+        guard body.count + centralSize + Self.endRecordSize <= maxArchiveSize else {
+            throw Error.archiveTooLarge
+        }
         var out = body
         let cdOffset = out.count
         for e in entries {
@@ -91,7 +116,6 @@ nonisolated struct ZipWriter {
             out.append(e.name)
         }
         let cdSize = out.count - cdOffset
-        precondition(out.count <= Int(UInt32.max), "ZipWriter: archive exceeds 4 GB (no ZIP64)")
         out.appendLE32(0x06054B50)
         out.appendLE16(0)
         out.appendLE16(0)
@@ -115,10 +139,10 @@ nonisolated struct ZipWriter {
 }
 
 private extension Data {
-    mutating func appendLE16(_ v: UInt16) {
+    nonisolated mutating func appendLE16(_ v: UInt16) {
         append(UInt8(v & 0xFF)); append(UInt8(v >> 8))
     }
-    mutating func appendLE32(_ v: UInt32) {
+    nonisolated mutating func appendLE32(_ v: UInt32) {
         appendLE16(UInt16(v & 0xFFFF)); appendLE16(UInt16(v >> 16))
     }
 }

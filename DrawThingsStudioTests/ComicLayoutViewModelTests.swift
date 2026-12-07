@@ -207,6 +207,84 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Mine"])
     }
 
+    /// Whitespace-only narration is no narration: no empty caption, and the edited dialogue
+    /// balloon stays matched to its line.
+    func testWhitespaceNarrationAddsNoCaptionAndKeepsEditedLine() throws {
+        let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let edited = try balloon(placement, text: "Hello there")
+        vm.updateBalloon(edited, frame: nil, tail: nil, text: "Mine")
+
+        scenes[0].narratorText = "  \n "
+        vm.sceneDidChange(scenes[0])
+
+        XCTAssertFalse(placement.balloons.contains { $0.kind == .caption })
+        XCTAssertEqual(placement.balloons.map(\.text).sorted(), ["General Kenobi", "Mine"])
+        XCTAssertEqual(edited.sourceIndex, 0)
+        let ordered = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }.map(\.text)
+        XCTAssertEqual(ordered, ["Mine", "General Kenobi"])
+    }
+
+    func testDecodeImageFallsBackToDataWhenFileIsMissingOrUnreadable() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-decode-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = dir.appendingPathComponent("ok.png")
+        try writePNG(gray: 0.5, width: 8, height: 8, to: png)
+        let data = try Data(contentsOf: png)
+        let notImage = dir.appendingPathComponent("bad.png")
+        try Data("not an image".utf8).write(to: notImage)
+        let missing = dir.appendingPathComponent("gone.png").path
+
+        XCTAssertNotNil(ComicLayoutViewModel.decodeImage(path: png.path, data: nil))
+        XCTAssertNotNil(ComicLayoutViewModel.decodeImage(path: nil, data: data))
+        XCTAssertNotNil(ComicLayoutViewModel.decodeImage(path: missing, data: data), "missing file -> data")
+        XCTAssertNotNil(ComicLayoutViewModel.decodeImage(path: notImage.path, data: data), "bad file -> data")
+        XCTAssertNil(ComicLayoutViewModel.decodeImage(path: missing, data: nil))
+        XCTAssertNil(ComicLayoutViewModel.decodeImage(path: nil, data: nil))
+    }
+
+    func testChapterWillBeDeletedClosesItOnlyWhenOpen() throws {
+        let (project, chapter, _) = makeChapter(count: 2, approved: [0, 1])
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        vm.selectedPlacement = try XCTUnwrap(allPlacements(chapter).first)
+        XCTAssertNotNil(vm.selectedPage)
+
+        let other = StoryChapter(title: "Other", sortOrder: 1)
+        context.insert(other)
+        other.project = project
+        vm.chapterWillBeDeleted(other)
+        XCTAssertEqual(vm.chapter?.id, chapter.id, "deleting another chapter leaves the open one")
+        XCTAssertNotNil(vm.selectedPlacement)
+
+        vm.chapterWillBeDeleted(chapter)
+        XCTAssertNil(vm.chapter)
+        XCTAssertNil(vm.selectedPage)
+        XCTAssertNil(vm.selectedPlacement)
+        XCTAssertNil(vm.selectedBalloon)
+    }
+
+    func testProjectWillBeDeletedClearsItsComicState() throws {
+        let (project, chapter, _) = makeChapter(count: 1, approved: [0])
+        let vm = makeVM(chapter)
+        vm.selectedProject = project
+        vm.autoLayoutChapter()
+
+        let other = StoryProject(name: "Other")
+        context.insert(other)
+        vm.projectWillBeDeleted(other)
+        XCTAssertEqual(vm.selectedProject?.id, project.id)
+        XCTAssertEqual(vm.chapter?.id, chapter.id)
+
+        vm.projectWillBeDeleted(project)
+        XCTAssertNil(vm.selectedProject)
+        XCTAssertNil(vm.chapter)
+        XCTAssertNil(vm.selectedPage)
+    }
+
     func testDialogueInsertedBeforeEditedLineKeepsBoth() throws {
         let (_, chapter, scenes) = makeChapter(count: 1, approved: [0], narration: nil)
         let vm = makeVM(chapter)

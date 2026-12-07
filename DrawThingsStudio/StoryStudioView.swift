@@ -33,6 +33,8 @@ struct StoryStudioView: View {
                 comicVM = comic
                 viewModel.onSceneChanged = { [weak comic] scene in comic?.sceneDidChange(scene) }
                 viewModel.onSceneWillBeDeleted = { [weak comic] scene in comic?.sceneWillBeDeleted(scene) }
+                viewModel.onChapterWillBeDeleted = { [weak comic] chapter in comic?.chapterWillBeDeleted(chapter) }
+                viewModel.onProjectWillBeDeleted = { [weak comic] project in comic?.projectWillBeDeleted(project) }
             }
             comicVM?.selectedProject = viewModel.selectedProject
             comicVM?.chapter = viewModel.selectedChapter

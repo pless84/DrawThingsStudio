@@ -22,11 +22,19 @@ nonisolated enum ComicExportError: LocalizedError, Equatable {
     /// `page` is 1-based.
     case renderFailed(page: Int)
     case encodeFailed(page: Int)
+    /// The CBZ would pass the 4 GB a ZIP without ZIP64 holds.
+    case archiveTooLarge
+    /// The CBZ would hold more files than a ZIP without ZIP64 holds (65,534).
+    case tooManyPages
 
     var errorDescription: String? {
         switch self {
         case .renderFailed(let p): return "Could not render page \(p) for export."
         case .encodeFailed(let p): return "Could not encode page \(p) as JPEG."
+        case .archiveTooLarge:
+            return "The comic is too large for a CBZ file (over 4 GB). Export one chapter at a time or lower the export DPI."
+        case .tooManyPages:
+            return "The comic has too many pages for a CBZ file (over 65,533). Export one chapter at a time."
         }
     }
 }
@@ -58,10 +66,26 @@ nonisolated enum ComicExporter {
         return data as Data
     }
 
-    /// ComicInfo.xml first, then `0001.jpg`… (JPEG quality 0.9 at `dpi`).
-    static func cbzData(pages: [RenderablePage], metadata: ComicExportMetadata, dpi: Int) throws -> Data {
-        var zip = ZipWriter()
-        zip.addFile(name: "ComicInfo.xml", data: Data(comicInfoXML(metadata).utf8))
+    /// ComicInfo.xml first, then `0001.jpg`… (JPEG quality 0.9 at `dpi`). Throws
+    /// `archiveTooLarge` past `maxArchiveSize` and `tooManyPages` past `maxEntries` files (the ZIP
+    /// limits; tests pass smaller ones).
+    static func cbzData(pages: [RenderablePage], metadata: ComicExportMetadata, dpi: Int,
+                        maxArchiveSize: Int = Int(UInt32.max),
+                        maxEntries: Int = Int(UInt16.max) - 1) throws -> Data {
+        do {
+            return try buildCBZ(pages: pages, metadata: metadata, dpi: dpi,
+                                zip: ZipWriter(maxArchiveSize: maxArchiveSize, maxEntries: maxEntries))
+        } catch ZipWriter.Error.tooManyEntries {
+            throw ComicExportError.tooManyPages
+        } catch is ZipWriter.Error {
+            throw ComicExportError.archiveTooLarge      // too large; names are fixed and short
+        }
+    }
+
+    private static func buildCBZ(pages: [RenderablePage], metadata: ComicExportMetadata, dpi: Int,
+                                 zip: ZipWriter) throws -> Data {
+        var zip = zip
+        try zip.addFile(name: "ComicInfo.xml", data: Data(comicInfoXML(metadata).utf8))
         let scale = CGFloat(dpi) / 72
         for (i, page) in pages.enumerated() {
             // Release each full-resolution bitmap before rendering the next page.
@@ -75,9 +99,9 @@ nonisolated enum ComicExporter {
                 }
                 return jpeg
             }
-            zip.addFile(name: pageFileName(i), data: jpeg)
+            try zip.addFile(name: pageFileName(i), data: jpeg)
         }
-        return zip.finalize()
+        return try zip.finalize()
     }
 
     static func comicInfoXML(_ m: ComicExportMetadata) -> String {

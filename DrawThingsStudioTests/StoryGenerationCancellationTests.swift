@@ -198,6 +198,34 @@ final class StoryGenerationCancellationTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
+    /// The Comic tab must drop a chapter before it is deleted, not later when the view's
+    /// selection observer runs.
+    @MainActor
+    func testDeleteChapterNotifiesBeforeDeleting() throws {
+        let (vm, _, project, chapter, _, container) = try makeStudio(scenes: 1)
+        _ = container
+        var seen: [(UUID, Bool)] = []
+        vm.onChapterWillBeDeleted = { ch in seen.append((ch.id, project.chapters.contains { $0.id == ch.id })) }
+        vm.deleteChapter(chapter)
+        XCTAssertEqual(seen.map(\.0), [chapter.id])
+        XCTAssertEqual(seen.map(\.1), [true], "called while the chapter is still in its project")
+        XCTAssertNil(vm.selectedChapter)
+    }
+
+    @MainActor
+    func testDeleteProjectNotifiesBeforeDeleting() throws {
+        let (vm, _, project, _, _, container) = try makeStudio(scenes: 1)
+        _ = container
+        var seen: [UUID] = []
+        vm.onProjectWillBeDeleted = { p in
+            seen.append(p.id)
+            XCTAssertFalse(p.isDeleted)
+        }
+        vm.deleteProject(project)
+        XCTAssertEqual(seen, [project.id])
+        XCTAssertNil(vm.selectedProject)
+    }
+
     @MainActor
     func testStatusMessageClearsOnSceneAndProjectSwitch() throws {
         let (vm, ctx, _, chapter, scenes, container) = try makeStudio(scenes: 2, withVariants: [0, 1])

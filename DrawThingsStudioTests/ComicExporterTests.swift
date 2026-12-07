@@ -73,11 +73,11 @@ final class ComicExporterTests: XCTestCase {
         XCTAssertEqual(ZipWriter.crc32(Data()), 0)
     }
 
-    func testZipStructure() {
+    func testZipStructure() throws {
         var z = ZipWriter()
-        z.addFile(name: "a.txt", data: Data("hello".utf8))
-        z.addFile(name: "b.txt", data: Data("world!".utf8))
-        let d = z.finalize()
+        try z.addFile(name: "a.txt", data: Data("hello".utf8))
+        try z.addFile(name: "b.txt", data: Data("world!".utf8))
+        let d = try z.finalize()
         XCTAssertEqual(Array(d.prefix(4)), [0x50, 0x4B, 0x03, 0x04])
         let eocds = eocdOffsets(d)
         XCTAssertEqual(eocds.count, 1)
@@ -96,9 +96,9 @@ final class ComicExporterTests: XCTestCase {
     func testZipRoundTripViaFoundation() throws {
         var z = ZipWriter()
         let payload = Data((0..<5000).map { UInt8($0 % 251) })
-        z.addFile(name: "first.bin", data: payload)
-        z.addFile(name: "second.txt", data: Data("x".utf8))
-        let d = z.finalize()
+        try z.addFile(name: "first.bin", data: payload)
+        try z.addFile(name: "second.txt", data: Data("x".utf8))
+        let d = try z.finalize()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("zip-\(UUID().uuidString).zip")
         try d.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -106,6 +106,41 @@ final class ComicExporterTests: XCTestCase {
         let cd = centralDirectory(back)
         XCTAssertEqual(entryData(back, cd[0]), payload)
         XCTAssertEqual(entryData(back, cd[1]), Data("x".utf8))
+    }
+
+    /// Past the size limit (4 GB in the app, no ZIP64) adding a file throws and leaves the archive
+    /// as it was, so the archive that is finalized holds only the files that fit.
+    func testZipOverSizeLimitThrowsAndKeepsArchive() throws {
+        var z = ZipWriter(maxArchiveSize: 200)
+        try z.addFile(name: "a.txt", data: Data("hello".utf8))                  // 40 bytes
+        XCTAssertThrowsError(try z.addFile(name: "b.bin", data: Data(count: 500))) {
+            XCTAssertEqual($0 as? ZipWriter.Error, .archiveTooLarge)
+        }
+        let d = try z.finalize()
+        XCTAssertEqual(centralDirectory(d).map(\.name), ["a.txt"])
+    }
+
+    func testZipFinalizeOverSizeLimitThrows() throws {
+        var z = ZipWriter(maxArchiveSize: 100)
+        try z.addFile(name: "a.txt", data: Data("hello".utf8))                  // 40 bytes of 113 in all
+        XCTAssertThrowsError(try z.finalize()) { XCTAssertEqual($0 as? ZipWriter.Error, .archiveTooLarge) }
+    }
+
+    func testZipTooManyEntriesThrows() throws {
+        var z = ZipWriter(maxEntries: 2)
+        try z.addFile(name: "a", data: Data())
+        try z.addFile(name: "b", data: Data())
+        XCTAssertThrowsError(try z.addFile(name: "c", data: Data())) {
+            XCTAssertEqual($0 as? ZipWriter.Error, .tooManyEntries)
+        }
+        XCTAssertEqual(centralDirectory(try z.finalize()).count, 2)
+    }
+
+    func testZipNameTooLongThrows() {
+        var z = ZipWriter()
+        XCTAssertThrowsError(try z.addFile(name: String(repeating: "n", count: 70_000), data: Data())) {
+            XCTAssertEqual($0 as? ZipWriter.Error, .nameTooLong)
+        }
     }
 
     // MARK: - ComicInfo
@@ -142,8 +177,8 @@ final class ComicExporterTests: XCTestCase {
     func testComicInfoKeepsUnicode() throws {
         let title = "Café – 夜"
         var z = ZipWriter()
-        z.addFile(name: "ComicInfo.xml", data: Data(ComicExporter.comicInfoXML(meta(title: title)).utf8))
-        let d = z.finalize()
+        try z.addFile(name: "ComicInfo.xml", data: Data(ComicExporter.comicInfoXML(meta(title: title)).utf8))
+        let d = try z.finalize()
         let e = centralDirectory(d)[0]
         let text = try XCTUnwrap(String(data: entryData(d, e), encoding: .utf8))
         XCTAssertTrue(text.contains("<Title>Café – 夜</Title>"))
@@ -164,6 +199,33 @@ final class ComicExporterTests: XCTestCase {
         for e in cd.dropFirst() {
             XCTAssertEqual(Array(entryData(d, e).prefix(2)), [0xFF, 0xD8])
         }
+    }
+
+    /// An export too big for a CBZ is an error the user sees, not a crash.
+    func testCBZOverSizeLimitThrowsExportError() {
+        XCTAssertThrowsError(try ComicExporter.cbzData(pages: [page(), page()], metadata: meta(pages: 2),
+                                                       dpi: 72, maxArchiveSize: 1_000)) {
+            XCTAssertEqual($0 as? ComicExportError, .archiveTooLarge)
+            XCTAssertTrue(($0 as? LocalizedError)?.errorDescription?.contains("DPI") == true)
+        }
+    }
+
+    func testCBZWithTooManyPagesThrowsPageCountError() {
+        XCTAssertThrowsError(try ComicExporter.cbzData(pages: [page(), page()], metadata: meta(pages: 2),
+                                                       dpi: 72, maxEntries: 2)) {
+            XCTAssertEqual($0 as? ComicExportError, .tooManyPages)
+            XCTAssertFalse(($0 as? LocalizedError)?.errorDescription?.contains("4 GB") ?? true)
+        }
+    }
+
+    func testZipDefaultEntryLimitAvoidsZip64Marker() throws {
+        var z = ZipWriter()
+        for i in 0..<65_534 { try z.addFile(name: "\(i)", data: Data()) }
+        XCTAssertThrowsError(try z.addFile(name: "x", data: Data())) {
+            XCTAssertEqual($0 as? ZipWriter.Error, .tooManyEntries)
+        }
+        let d = try z.finalize()
+        XCTAssertEqual(u16(d, eocdOffsets(d)[0] + 10), 65_534)
     }
 
     func testPDFPageCount() throws {
