@@ -99,6 +99,19 @@ final class LocalModelCheckTests: XCTestCase {
         XCTAssertNil(result.error)
     }
 
+    func testRefinerIsSentOverTheTransportOfTheReusedClient() {
+        XCTAssertTrue(LocalModelCheck.sendsRefiner(client: .grpc, settings: .http))
+        XCTAssertFalse(LocalModelCheck.sendsRefiner(client: .http, settings: .grpc))
+        XCTAssertTrue(LocalModelCheck.sendsRefiner(client: nil, settings: .grpc))
+        XCTAssertFalse(LocalModelCheck.sendsRefiner(client: nil, settings: .http))
+    }
+
+    func testWarningDoesNotClaimDrawThingsSentNoList() {
+        let warning = LocalModelCheck.unverified(model: "m").warning()
+        XCTAssertEqual(warning?.contains("Draw Things sent no"), false)
+        XCTAssertTrue(warning?.contains("no list of Draw Things' local models is loaded") == true)
+    }
+
     func testPickerMarksNothingWhenTheLocalListIsUnknown() {
         XCTAssertNil(LocalModelCheck.knownLocalFilenames(nil))
         XCTAssertNil(LocalModelCheck.knownLocalFilenames([]))

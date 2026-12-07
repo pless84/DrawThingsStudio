@@ -481,14 +481,16 @@ final class ImageGenerationViewModel: ObservableObject {
         }
     }
 
-    /// Checks each model against Draw Things' local model files. Sets `errorMessage`
-    /// and returns false when one is not installed; otherwise sets `modelWarning`
-    /// for models that can't be checked and returns true.
-    /// Only the gRPC transport sends a refiner model; the HTTP API has no refiner field.
+    /// Only the gRPC transport sends a refiner model; generation reuses `client` when it exists.
     private var sendsRefiner: Bool {
-        AppSettings.shared.drawThingsTransportType == .grpc
+        LocalModelCheck.sendsRefiner(
+            client: client?.transport, settings: AppSettings.shared.drawThingsTransportType
+        )
     }
 
+    /// Checks each model against Draw Things' local model files. Sets `errorMessage`
+    /// and returns false when one is not installed; otherwise sets `modelWarning`
+    /// for models that can't be checked, starts reloading the local list, and returns true.
     private func passesLocalModelCheck(_ models: [(model: String, role: String)]) -> Bool {
         let result = LocalModelCheck.evaluate(
             models, localFilenames: DrawThingsAssetManager.shared.localModelFilenames
@@ -499,6 +501,9 @@ final class ImageGenerationViewModel: ObservableObject {
             return false
         }
         modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
+        if !result.warnings.isEmpty {
+            DrawThingsAssetManager.shared.reloadLocalModelsIfUnknown()
+        }
         return true
     }
 

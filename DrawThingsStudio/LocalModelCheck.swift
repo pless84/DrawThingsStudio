@@ -43,7 +43,7 @@ nonisolated enum LocalModelCheck: Equatable {
     /// Warning to show while still generating, or nil if there is nothing to warn about.
     func warning(role: String = "model") -> String? {
         guard case .unverified(let model) = self else { return nil }
-        return "Can't check that the \(role) “\(model)” is installed: Draw Things sent no local model list. Turn on “Enable Model Browsing” in Draw Things settings and refresh the models."
+        return "Can't check that the \(role) “\(model)” is installed: no list of Draw Things' local models is loaded. Make sure Draw Things is running with “Enable Model Browsing” on, then refresh the models."
     }
 
     /// The models a generation sends to Draw Things, ready for `evaluate(_:localFilenames:)`.
@@ -53,6 +53,13 @@ nonisolated enum LocalModelCheck: Equatable {
         modelRole: String = "model", refinerRole: String = "refiner model"
     ) -> [(model: String, role: String)] {
         sendsRefiner ? [(model, modelRole), (refinerModel, refinerRole)] : [(model, modelRole)]
+    }
+
+    /// Whether a generation sends the refiner model: only gRPC has a refiner field.
+    /// `client` is the transport of the connection the generation will reuse, if one
+    /// exists; otherwise the transport in `settings` is used to make one.
+    static func sendsRefiner(client: DrawThingsTransport?, settings: DrawThingsTransport) -> Bool {
+        (client ?? settings) == .grpc
     }
 
     /// Local filenames to mark picker entries with: nil when the local list is

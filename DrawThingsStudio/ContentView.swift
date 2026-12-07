@@ -155,6 +155,8 @@ struct ContentView: View {
             // Centralised asset loading: fetch Draw Things assets and the cloud model catalog
             // once at the top level so child views (ImageGenerationView, WorkflowPipelineView)
             // don't each trigger a redundant connection attempt on launch.
+            // Skipped in the unit-test host, so tests never see the real Draw Things' models.
+            guard !DrawThingsAssetManager.isRunningUnitTests else { return }
             await DrawThingsAssetManager.shared.fetchAssets()
             await DrawThingsAssetManager.shared.fetchCloudCatalogIfNeeded()
         }

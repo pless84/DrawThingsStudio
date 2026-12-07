@@ -58,6 +58,22 @@ final class DrawThingsAssetManager: ObservableObject {
     /// The endpoint `models` was fetched from; nil when no local list is loaded.
     private var modelsEndpoint: String?
     private var settingsObserver: AnyCancellable?
+    /// Incremented by each fetch; only the latest fetch may write its result.
+    private var fetchGeneration = 0
+    /// When a background reload of the local list last started (see `reloadLocalModelsIfUnknown`).
+    var lastBackgroundReload: Date?
+
+    /// Makes the Draw Things client used for fetches. Injectable for unit tests.
+    var makeClient: () -> any DrawThingsProvider = { AppSettings.shared.createDrawThingsClient() }
+    /// Delay before the local list is fetched again after the endpoint changes (debounces typing).
+    var endpointRefetchDelay: Duration = .milliseconds(800)
+    /// Minimum time between background reloads of an unknown local list.
+    var backgroundReloadInterval: TimeInterval = 30
+    /// The pending background fetch (endpoint refetch or reload), if any. Exposed for tests.
+    private(set) var backgroundFetch: Task<Void, Never>?
+
+    /// True in the unit-test host, where the app must not talk to the real Draw Things.
+    static let isRunningUnitTests = NSClassFromString("XCTestCase") != nil
 
     private init() {
         let settings = AppSettings.shared
@@ -80,10 +96,32 @@ final class DrawThingsAssetManager: ObservableObject {
 
     /// Called when the Draw Things endpoint in settings changes. Drops a local model list
     /// fetched from another endpoint, so it is never used to check models for this one.
+    /// After a real change (not the initial value) the list is fetched again from the new endpoint.
     func endpointDidChange(to endpoint: String) {
+        let changed = !currentEndpoint.isEmpty && endpoint != currentEndpoint
         currentEndpoint = endpoint
         if let modelsEndpoint, modelsEndpoint != endpoint {
             setLocalModels([], from: nil)
+        }
+        guard changed else { return }
+        let delay = endpointRefetchDelay
+        backgroundFetch?.cancel()
+        backgroundFetch = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            await self.fetchAssets()
+        }
+    }
+
+    /// Starts a background fetch when no local list is loaded (Draw Things was unreachable
+    /// or settings changed), so the next generation can be checked. At most once per
+    /// `backgroundReloadInterval`; does nothing while a fetch is running or a list is loaded.
+    func reloadLocalModelsIfUnknown() {
+        guard models.isEmpty, !isLoading else { return }
+        if let last = lastBackgroundReload, Date().timeIntervalSince(last) < backgroundReloadInterval { return }
+        lastBackgroundReload = Date()
+        backgroundFetch = Task { [weak self] in
+            await self?.fetchAssets()
         }
     }
 
@@ -97,19 +135,24 @@ final class DrawThingsAssetManager: ObservableObject {
 
     /// Fetch all available assets from Draw Things using the configured transport
     func fetchAssets() async {
-        await fetchAssets(using: AppSettings.shared.createDrawThingsClient(), endpoint: currentEndpoint)
+        await fetchAssets(using: makeClient(), endpoint: currentEndpoint)
     }
 
     /// Fetches assets from `client`, which talks to `endpoint`. The local model list is
     /// replaced on success and cleared when Draw Things can't be reached or sends no list,
     /// so a stale list never blocks a model. A list from an endpoint that is no longer
-    /// the configured one (settings changed during the fetch) is not kept.
+    /// the configured one (settings changed during the fetch) is not kept. When a newer
+    /// fetch has started meanwhile, this one stops and leaves the state to it.
     func fetchAssets(using client: any DrawThingsProvider, endpoint: String) async {
+        fetchGeneration += 1
+        let generation = fetchGeneration
+        let isLatest = { [unowned self] in generation == self.fetchGeneration }
         isLoading = true
         lastError = nil
 
         // First check connection
         let connected = await client.checkConnection()
+        guard isLatest() else { return }
         guard connected else {
             lastError = "Cannot connect to Draw Things (\(client.transport.displayName))"
             setLocalModels([], from: nil)
@@ -120,13 +163,22 @@ final class DrawThingsAssetManager: ObservableObject {
         // Fetch models
         do {
             let fetchedModels = try await client.fetchModels()
-            setLocalModels(endpoint == currentEndpoint ? fetchedModels : [], from: endpoint)
+            guard isLatest() else { return }
+            guard endpoint == currentEndpoint else {
+                // Settings changed during the fetch; endpointDidChange schedules a new one.
+                setLocalModels([], from: nil)
+                lastError = "Draw Things settings changed during the model fetch; refreshing"
+                isLoading = false
+                return
+            }
+            setLocalModels(fetchedModels, from: endpoint)
             if fetchedModels.isEmpty && client.transport == .grpc {
                 lastError = "Connected via gRPC - 0 models found. Make sure \"Enable Model Browsing\" is turned on in Draw Things settings."
             } else {
                 lastError = "Connected via \(client.transport.displayName) - \(fetchedModels.count) models found"
             }
         } catch {
+            guard isLatest() else { return }
             lastError = "Model fetch failed: \(error.localizedDescription)"
             setLocalModels([], from: nil)
         }
@@ -134,6 +186,7 @@ final class DrawThingsAssetManager: ObservableObject {
         // Fetch LoRAs
         do {
             let fetchedLoRAs = try await client.fetchLoRAs()
+            guard isLatest() else { return }
             if !fetchedLoRAs.isEmpty {
                 loras = fetchedLoRAs
             }
@@ -141,6 +194,7 @@ final class DrawThingsAssetManager: ObservableObject {
             let loraCount = fetchedLoRAs.count
             lastError = "Connected via \(client.transport.displayName) - \(modelCount) models, \(loraCount) LoRAs"
         } catch {
+            guard isLatest() else { return }
             let prev = lastError ?? ""
             lastError = "\(prev) | LoRA fetch failed: \(error.localizedDescription)"
         }
@@ -181,8 +235,8 @@ final class DrawThingsAssetManager: ObservableObject {
 
     // MARK: - Helpers
 
-    /// Filenames of the models Draw Things reported as local. Empty when the
-    /// local list could not be loaded (model browsing off or not connected).
+    /// Filenames of the models Draw Things reported as local. Empty when no local
+    /// list is loaded (not reachable, model browsing off, or settings just changed).
     var localModelFilenames: Set<String> {
         Set(models.map { $0.filename })
     }

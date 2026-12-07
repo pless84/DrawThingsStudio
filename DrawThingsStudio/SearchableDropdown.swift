@@ -718,7 +718,7 @@ struct ModelSelectorView: View {
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("model_notInstalledWarning")
             case .unverified:
-                Label("Can't check this model: turn on “Enable Model Browsing” in Draw Things.", systemImage: "questionmark.circle")
+                Label("Can't check this model: no local model list loaded. Refresh, or turn on “Enable Model Browsing” in Draw Things.", systemImage: "questionmark.circle")
                     .font(.caption2)
                     .foregroundColor(.neuTextSecondary)
                     .accessibilityIdentifier("model_unverifiedHint")

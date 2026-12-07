@@ -68,6 +68,8 @@ final class StoryStudioViewModel: ObservableObject {
     var client: (any DrawThingsProvider)?
     /// Filenames of Draw Things' local models (empty = unknown). Injectable for unit tests.
     var localModelFilenames: () -> Set<String> = { DrawThingsAssetManager.shared.localModelFilenames }
+    /// Starts reloading the local model list when it is unknown. Injectable for unit tests.
+    var reloadLocalModels: () -> Void = { DrawThingsAssetManager.shared.reloadLocalModelsIfUnknown() }
     private var generationTask: Task<Void, Never>?
     /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
     /// still finish later; only the run whose token is current may write the trailing state.
@@ -402,12 +404,14 @@ final class StoryStudioViewModel: ObservableObject {
 
     /// Checks the project model, and the refiner model when the transport sends it, against
     /// Draw Things' local model files. Sets `errorMessage` and returns false when one is not
-    /// installed; otherwise sets `modelWarning` for models that can't be checked and returns true.
+    /// installed; otherwise sets `modelWarning` for models that can't be checked, starts
+    /// reloading the local list, and returns true.
     private func passesLocalModelCheck(_ project: StoryProject) -> Bool {
-        let transport = client?.transport ?? AppSettings.shared.drawThingsTransportType
         let models = LocalModelCheck.sentModels(
             model: project.baseModelName, refinerModel: project.baseRefinerModel ?? "",
-            sendsRefiner: transport == .grpc,
+            sendsRefiner: LocalModelCheck.sendsRefiner(
+                client: client?.transport, settings: AppSettings.shared.drawThingsTransportType
+            ),
             modelRole: "project model", refinerRole: "project refiner model"
         )
         let result = LocalModelCheck.evaluate(models, localFilenames: localModelFilenames())
@@ -418,6 +422,9 @@ final class StoryStudioViewModel: ObservableObject {
             return false
         }
         modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
+        if !result.warnings.isEmpty {
+            reloadLocalModels()
+        }
         return true
     }
 

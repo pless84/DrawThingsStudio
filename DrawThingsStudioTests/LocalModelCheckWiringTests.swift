@@ -9,13 +9,24 @@ private final class ModelListProvider: DrawThingsProvider {
     var connected = true
     var models: [DrawThingsModel] = []
     var fetchError: Error?
+    private(set) var connectionChecks = 0
+    /// When set, checkConnection waits until `release()` is called.
+    var gated = false
+    private var gate: CheckedContinuation<Void, Never>?
 
     init(transport: DrawThingsTransport = .grpc, models: [String] = []) {
         self.transport = transport
         self.models = models.map { DrawThingsModel(filename: $0) }
     }
 
-    func checkConnection() async -> Bool { connected }
+    var isWaiting: Bool { gate != nil }
+    func release() { gate?.resume(); gate = nil }
+
+    func checkConnection() async -> Bool {
+        connectionChecks += 1
+        if gated { await withCheckedContinuation { gate = $0 } }
+        return connected
+    }
     func generateImage(
         prompt: String, sourceImage: NSImage?, mask: NSImage?,
         config: DrawThingsGenerationConfig, onProgress: ((GenerationProgress) -> Void)?
@@ -30,12 +41,39 @@ private final class ModelListProvider: DrawThingsProvider {
 @MainActor
 final class AssetManagerLocalModelsTests: XCTestCase {
     private var manager: DrawThingsAssetManager { .shared }
+    private var savedMakeClient: (() -> any DrawThingsProvider)?
+    private var savedEndpoint = ""
+
+    private static func offline() -> ModelListProvider {
+        let provider = ModelListProvider()
+        provider.connected = false
+        return provider
+    }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        // Never reach the real Draw Things from background fetches.
+        savedMakeClient = manager.makeClient
+        savedEndpoint = manager.currentEndpoint
+        manager.makeClient = { Self.offline() }
+        manager.endpointRefetchDelay = .zero
+        manager.backgroundReloadInterval = 0
+        manager.lastBackgroundReload = nil
+    }
 
     override func tearDown() async throws {
+        await manager.backgroundFetch?.value
+        manager.makeClient = { Self.offline() }
+        if manager.currentEndpoint != savedEndpoint {
+            manager.endpointDidChange(to: savedEndpoint)
+            await manager.backgroundFetch?.value
+        }
         // Leave the shared manager without a local list for the other tests.
-        let offline = ModelListProvider()
-        offline.connected = false
-        await manager.fetchAssets(using: offline, endpoint: manager.currentEndpoint)
+        await manager.fetchAssets(using: Self.offline(), endpoint: manager.currentEndpoint)
+        if let savedMakeClient { manager.makeClient = savedMakeClient }
+        manager.endpointRefetchDelay = .milliseconds(800)
+        manager.backgroundReloadInterval = 30
+        manager.lastBackgroundReload = nil
         try await super.tearDown()
     }
 
@@ -80,6 +118,61 @@ final class AssetManagerLocalModelsTests: XCTestCase {
         manager.endpointDidChange(to: original)
     }
 
+    func testEndpointChangeFetchesTheListFromTheNewEndpoint() async {
+        await load(["a.ckpt"])
+        manager.makeClient = { ModelListProvider(models: ["b.ckpt"]) }
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        await manager.backgroundFetch?.value
+        XCTAssertEqual(manager.localModelFilenames, ["b.ckpt"])
+    }
+
+    func testSameEndpointDoesNotFetchAgain() async {
+        let provider = ModelListProvider(models: ["b.ckpt"])
+        manager.makeClient = { provider }
+        manager.endpointDidChange(to: manager.currentEndpoint)
+        await manager.backgroundFetch?.value
+        XCTAssertEqual(provider.connectionChecks, 0)
+    }
+
+    func testUnknownListIsReloadedInTheBackground() async {
+        let provider = ModelListProvider(models: ["a.ckpt"])
+        manager.makeClient = { provider }
+        manager.reloadLocalModelsIfUnknown()
+        await manager.backgroundFetch?.value
+        XCTAssertEqual(manager.localModelFilenames, ["a.ckpt"])
+
+        manager.reloadLocalModelsIfUnknown()
+        await manager.backgroundFetch?.value
+        XCTAssertEqual(provider.connectionChecks, 1, "a loaded list is not reloaded")
+    }
+
+    func testBackgroundReloadIsThrottled() async {
+        let provider = Self.offline()
+        manager.makeClient = { provider }
+        manager.backgroundReloadInterval = 3600
+        manager.reloadLocalModelsIfUnknown()
+        await manager.backgroundFetch?.value
+        manager.reloadLocalModelsIfUnknown()
+        await manager.backgroundFetch?.value
+        XCTAssertEqual(provider.connectionChecks, 1)
+    }
+
+    func testOlderFetchFinishingLastDoesNotOverwriteTheNewerResult() async throws {
+        let slow = Self.offline()
+        slow.gated = true
+        let endpoint = manager.currentEndpoint
+        let older = Task { await manager.fetchAssets(using: slow, endpoint: endpoint) }
+        for _ in 0..<1000 where !slow.isWaiting { await Task.yield() }
+        XCTAssertTrue(slow.isWaiting)
+
+        await load(["b.ckpt"])
+        slow.release()
+        await older.value
+
+        XCTAssertEqual(manager.localModelFilenames, ["b.ckpt"])
+        XCTAssertFalse(manager.isLoading)
+    }
+
     func testListFromAnOutdatedEndpointIsNotKept() async {
         await manager.fetchAssets(using: ModelListProvider(models: ["a.ckpt"]), endpoint: "grpc://old-host:7859")
         XCTAssertEqual(manager.localModelFilenames, [])
@@ -119,7 +212,32 @@ final class StoryStudioModelCheckTests: XCTestCase {
         vm.selectedScene = scene
         vm.client = ModelListProvider(transport: transport)
         vm.localModelFilenames = { ["local.ckpt"] }
+        vm.reloadLocalModels = {}
         return (vm, container)
+    }
+
+    func testUnknownLocalListWarnsAndStartsAReload() throws {
+        let (vm, container) = try makeStudio(model: "local.ckpt", refiner: nil, transport: .http)
+        _ = container
+        var reloads = 0
+        vm.localModelFilenames = { [] }
+        vm.reloadLocalModels = { reloads += 1 }
+        vm.generateScene()
+        XCTAssertTrue(vm.isGenerating)
+        XCTAssertNotNil(vm.modelWarning)
+        XCTAssertEqual(reloads, 1)
+        vm.cancelGeneration()
+    }
+
+    func testKnownLocalListDoesNotReload() throws {
+        let (vm, container) = try makeStudio(model: "local.ckpt", refiner: nil, transport: .http)
+        _ = container
+        var reloads = 0
+        vm.reloadLocalModels = { reloads += 1 }
+        vm.generateScene()
+        XCTAssertNil(vm.modelWarning)
+        XCTAssertEqual(reloads, 0)
+        vm.cancelGeneration()
     }
 
     func testCloudRefinerBlocksGenerationOverGRPC() throws {
