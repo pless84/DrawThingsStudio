@@ -396,7 +396,7 @@ nonisolated enum ComicPageRenderer {
         return path
     }
 
-    /// Thought: ellipse with a scalloped edge made of 10 bumps.
+    /// Thought: ellipse with a scalloped edge, drawn inside `frame`.
     private static func cloudPath(frame: CGRect) -> CGPath {
         let parts = cloudParts(frame: frame)
         var path: CGPath = CGPath(ellipseIn: parts.inner, transform: nil)
@@ -406,17 +406,35 @@ nonisolated enum ComicPageRenderer {
         return path
     }
 
-    /// The cloud's inner ellipse and the circles of its bumps.
-    private static func cloudParts(frame: CGRect) -> (inner: CGRect, bumps: [CGRect]) {
-        let bumps = 10
-        let inner = frame.insetBy(dx: frame.width * 0.08, dy: frame.height * 0.08)
-        return (inner, (0..<bumps).map { i in
-            let t = CGFloat(i) / CGFloat(bumps) * 2 * .pi
-            let c = ellipsePoint(inner, t)
-            let next = ellipsePoint(inner, t + 2 * .pi / CGFloat(bumps))
-            let r = hypot(next.x - c.x, next.y - c.y) * 0.6
-            return CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
-        })
+    /// The cloud's inner ellipse and the circles of its bumps. The bumps share one radius (a fifth
+    /// of the frame's smaller side) and sit on the inner ellipse, inset by that radius, so the
+    /// cloud stays inside `frame` however wide or flat it is. They are spaced evenly along the
+    /// ellipse (by length, not angle), close enough to overlap: at least 8.
+    static func cloudParts(frame: CGRect) -> (inner: CGRect, bumps: [CGRect]) {
+        let r = max(min(frame.width, frame.height) * 0.2, 0.5)
+        let inner = frame.insetBy(dx: r, dy: r)
+        guard inner.width > 0, inner.height > 0 else { return (frame, []) }
+        // The inner ellipse as a polyline, with the length run up to each sample.
+        let samples = 240
+        let points = (0...samples).map { ellipsePoint(inner, CGFloat($0) / CGFloat(samples) * 2 * .pi) }
+        var lengths: [CGFloat] = [0]
+        for i in 1...samples {
+            lengths.append(lengths[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
+        }
+        let perimeter = lengths[samples]
+        let count = max(8, Int((perimeter / (r / 0.6)).rounded(.up)))
+        var bumps: [CGRect] = []
+        var j = 1
+        for k in 0..<count {
+            let target = perimeter * CGFloat(k) / CGFloat(count)
+            while j < samples, lengths[j] < target { j += 1 }
+            let span = max(lengths[j] - lengths[j - 1], .ulpOfOne)
+            let f = min(max((target - lengths[j - 1]) / span, 0), 1)
+            let c = CGPoint(x: points[j - 1].x + (points[j].x - points[j - 1].x) * f,
+                            y: points[j - 1].y + (points[j].y - points[j - 1].y) * f)
+            bumps.append(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        }
+        return (inner, bumps)
     }
 
     /// Thought tail: 3 shrinking circles from the balloon edge toward the tail point.
@@ -433,10 +451,16 @@ nonisolated enum ComicPageRenderer {
 
     // MARK: - Lettering
 
-    /// Text area for a balloon frame: 15 % inset on each side for round shapes (speech, thought,
-    /// shout — keeps the rect's corners inside the ellipse), 6 % for captions.
+    /// Text area for a balloon frame: 15 % inset on each side for speech and shout (keeps the
+    /// rect's corners inside the ellipse), 20 % for thought (inside the cloud, whose scallops dip
+    /// inside the ellipse), 6 % for captions.
     static func textRect(for kind: BalloonKind, in frame: CGRect) -> CGRect {
-        let inset: CGFloat = isCaption(kind) ? 0.06 : 0.15
+        let inset: CGFloat
+        switch kind {
+        case .caption: inset = 0.06
+        case .thought: inset = 0.2
+        case .speech, .shout: inset = 0.15
+        }
         return frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
     }
 

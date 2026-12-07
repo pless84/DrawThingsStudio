@@ -200,8 +200,7 @@ final class ComicPageRendererTests: XCTestCase {
     }
 
     /// The tail is tested against what later balloons draw, not their frames: a wedge past the
-    /// corner of a speech or shout balloon's frame is clear of it, not of a caption's box, nor of
-    /// a thought cloud, whose bumps reach past its frame.
+    /// corner of a speech, shout or thought balloon's frame is clear of it, not of a caption's box.
     func testTailIsClearUsesTheOtherBalloonsOutlines() {
         let panel = CGSize(width: 600, height: 900)
         let frame = CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1)
@@ -210,21 +209,44 @@ final class ComicPageRendererTests: XCTestCase {
         let past = CGRect(x: 0.32, y: 0.22, width: 0.4, height: 0.2)
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(.caption, past)],
                                                      panelSize: panel), "a caption's box covers the wedge")
-        for kind in [BalloonKind.speech, .shout] {
+        for kind in [BalloonKind.speech, .shout, .thought] {
             XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(kind, past)],
                                                         panelSize: panel), "clear of the \(kind) outline")
         }
-        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(.thought, past)],
-                                                     panelSize: panel), "under the cloud's left bump")
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip,
                                                      others: [(.speech, CGRect(x: 0.25, y: 0.3, width: 0.1, height: 0.1))],
                                                      panelSize: panel), "an ellipse over the tip")
     }
 
+    /// A thought cloud stays inside its frame, however wide, flat or tall: its bumps overlap all
+    /// the way round, and the text area's corners are inside the cloud.
+    func testCloudStaysInsideItsFrameAndHoldsItsText() {
+        for size in [CGSize(width: 150, height: 150), CGSize(width: 360, height: 48), CGSize(width: 60, height: 220),
+                     CGSize(width: 200, height: 120), CGSize(width: 40, height: 30)] {
+            let frame = CGRect(origin: CGPoint(x: 10, y: 20), size: size)
+            let (inner, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            XCTAssertGreaterThanOrEqual(bumps.count, 8, "\(size)")
+            for bump in bumps {
+                XCTAssertTrue(frame.insetBy(dx: -1e-6, dy: -1e-6).contains(bump), "\(size): \(bump) leaves the frame")
+            }
+            for (a, b) in zip(bumps, bumps.dropFirst() + bumps.prefix(1)) {
+                XCTAssertLessThan(hypot(a.midX - b.midX, a.midY - b.midY), a.width, "\(size): neighbouring bumps overlap")
+            }
+            func inCloud(_ p: CGPoint) -> Bool {
+                let dx = (p.x - inner.midX) / (inner.width / 2), dy = (p.y - inner.midY) / (inner.height / 2)
+                return dx * dx + dy * dy <= 1
+                    || bumps.contains { hypot(p.x - $0.midX, p.y - $0.midY) <= $0.width / 2 }
+            }
+            let text = ComicPageRenderer.textRect(for: .thought, in: frame)
+            for corner in [CGPoint(x: text.minX, y: text.minY), CGPoint(x: text.maxX, y: text.minY),
+                           CGPoint(x: text.minX, y: text.maxY), CGPoint(x: text.maxX, y: text.maxY)] {
+                XCTAssertTrue(inCloud(corner), "\(size): text corner \(corner) outside the cloud")
+            }
+        }
+    }
+
     /// Auto-layout's tails are all drawn: none is left out for running under a later balloon or
     /// off the panel, in narrow, widened and full-width stacks, left-to-right and right-to-left.
-    /// Not checked: a tail right above a thought cloud in a full-width stack, which the cloud's
-    /// bumps (reaching well above a wide, flat cloud's frame) really do cover.
     func testAutoLayoutTailsAreDrawn() {
         let panel = CGSize(width: 400, height: 300)
         for count in 1...5 {
@@ -233,13 +255,12 @@ final class ComicPageRendererTests: XCTestCase {
                     let lines = (0..<count).map { i in
                         DialogueLine(speakerCharacterId: nil, speakerName: "A\(i)",
                                      text: Array(repeating: "word", count: words + i).joined(separator: " "),
-                                     kind: i == count - 1 && count > 1 ? .thought : (i == 1 ? .shout : .speech))
+                                     kind: i == 1 ? .thought : (i == 3 ? .shout : .speech))
                     }
                     let planned = ComicAutoLayout.planBalloons(narration: "Meanwhile.", dialogue: lines, rtl: rtl)
                     let balloons = planned.map { RenderableBalloon(kind: $0.kind, text: $0.text, frame: $0.frame, tail: $0.tail) }
                     let tails = ComicPageRenderer.drawnTails(balloons, panelSize: panel)
-                    for (k, (b, tail)) in zip(balloons, tails).enumerated() where b.kind != .caption {
-                        if k + 1 < balloons.count, balloons[k + 1].kind == .thought, b.frame.width > 0.8 { continue }
+                    for (b, tail) in zip(balloons, tails) where b.kind != .caption {
                         XCTAssertNotNil(tail, "\(count) lines of \(words)+ words, rtl \(rtl): \(b.kind) tail left out")
                     }
                 }
@@ -426,4 +447,5 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertGreaterThan(ink.top + ink.bottom, 50, "the T should have been drawn")
         XCTAssertGreaterThan(ink.top, ink.bottom, "PDF T must be upright, like the bitmap")
     }
+
 }

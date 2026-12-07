@@ -547,8 +547,11 @@ final class ComicLayoutViewModelTests: XCTestCase {
                       "precondition: a speech tail clears it")
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: moved, tip: tip, others: [(.speech, nearFrame)], panelSize: panel),
                        "precondition: a thought tail's last circle doesn't")
+        b.text = "Hi"                                   // no growth for either kind (thought text sits further in)
+        XCTAssertEqual(ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: panel), moved)
         XCTAssertEqual(vm.drawnTail(for: b), tip)
         vm.setBalloonKind(b, kind: .thought)
+        XCTAssertEqual(ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: panel), moved)
         XCTAssertNil(vm.drawnTail(for: b), "the thought tail is left out beside the near balloon")
     }
 
