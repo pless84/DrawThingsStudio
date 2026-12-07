@@ -54,6 +54,8 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var errorMessage: String?
     /// Neutral (non-error) generation status, e.g. "All panels already generated".
     @Published var statusMessage: String?
+    /// Non-blocking warning, e.g. when the model can't be checked against Draw Things' local models.
+    @Published var modelWarning: String?
 
     // MARK: - Assembled Prompt Preview
 
@@ -352,6 +354,8 @@ final class StoryStudioViewModel: ObservableObject {
 
         guard !isGenerating else { return }
 
+        guard passesLocalModelCheck(project) else { return }
+
         errorMessage = nil
         statusMessage = nil
         isGenerating = true
@@ -398,6 +402,21 @@ final class StoryStudioViewModel: ObservableObject {
     /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
     /// Throws on connection/generation failure; callers own error presentation.
     /// `runID` (from generateScene/runBatch) stops a stale run from writing progress.
+    /// Checks the project model against Draw Things' local model files. Sets `errorMessage`
+    /// and returns false when it is not installed; otherwise sets `modelWarning` when the
+    /// model can't be checked and returns true.
+    private func passesLocalModelCheck(_ project: StoryProject) -> Bool {
+        let check = DrawThingsAssetManager.shared.checkLocalModel(project.baseModelName)
+        if let error = check.blockingError(role: "project model") {
+            errorMessage = error + " (Project settings → Model)"
+            statusMessage = nil
+            modelWarning = nil
+            return false
+        }
+        modelWarning = check.warning(role: "project model")
+        return true
+    }
+
     func generate(scene: StoryScene, project: StoryProject, promptOverride: String?,
                   runID: UUID? = nil) async throws {
         let isCurrent: () -> Bool = { [weak self] in
@@ -532,6 +551,7 @@ final class StoryStudioViewModel: ObservableObject {
             errorMessage = "Please set a model in project settings"
             return
         }
+        guard passesLocalModelCheck(project) else { return }
         let live = scenes.filter(isLive)
         let pending = live.filter { $0.variants.isEmpty }
         guard !pending.isEmpty else {
