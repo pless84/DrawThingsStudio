@@ -105,6 +105,12 @@ final class RequestLogger {
     /// How long "Open log" waits for pending writes before opening the file anyway.
     var openLogTimeout: TimeInterval = 2
 
+    /// Schedules the "Open log" timeout fallback: runs `fire` on the main thread after `delay`.
+    /// Replaceable for tests, which fire it themselves instead of racing a real timer.
+    var scheduleOpenTimeout: (_ delay: TimeInterval, _ fire: @escaping @Sendable () -> Void) -> Void = { delay, fire in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+    }
+
     /// The "Open log" request waiting for pending writes, if any (main actor only).
     private var pendingOpenID: UUID?
 
@@ -123,7 +129,7 @@ final class RequestLogger {
                 MainActor.assumeIsolated { self.finishOpen(id, url: url) }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + openLogTimeout) {
+        scheduleOpenTimeout(openLogTimeout) {
             MainActor.assumeIsolated { self.finishOpen(id, url: url) }
         }
     }

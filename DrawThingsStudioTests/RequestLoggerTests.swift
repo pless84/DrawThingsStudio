@@ -41,20 +41,25 @@ final class RequestLoggerTests: XCTestCase {
         XCTAssertEqual(try contents(), header, "the clear must come after the entry logged before it")
     }
 
-    /// "Open log" must return at once even if pending writes are slow (e.g. a stalled disk). When the
-    /// disk recovers before `openLogTimeout`, the file is opened as soon as those writes have landed
-    /// (not later by the timeout fallback), so it shows them.
+    /// Waits until everything queued on the write queue so far, and the main-thread work it queued
+    /// (such as "Open log"'s open), has run.
+    private func drain(_ logger: RequestLogger) {
+        let done = expectation(description: "drained")
+        logger.writeQueue.async { DispatchQueue.main.async { done.fulfill() } }
+        wait(for: [done], timeout: 10)
+    }
+
+    /// "Open log" must return at once even if pending writes are slow (e.g. a stalled disk), and open
+    /// the file once those writes have landed, so it shows them. The timeout fallback is disabled
+    /// here, so only the queued open can open the file, however slowly the system runs the writes.
     func testOpenLogDoesNotBlockAndOpensAfterPendingWrites() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 3                         // longer than the 1 s stall; a leftover timer does nothing
+        logger.scheduleOpenTimeout = { _, _ in }          // no fallback: only the queued open counts
         var contentsWhenOpened: String?
-        var openedAfter: TimeInterval?
         let opened = expectation(description: "log opened")
-        let start = Date()
         logger.openFile = { [logURL] url in
             XCTAssertEqual(url, logURL)
             contentsWhenOpened = try? String(contentsOf: url, encoding: .utf8)
-            openedAfter = Date().timeIntervalSince(start)
             opened.fulfill()
         }
 
@@ -62,48 +67,38 @@ final class RequestLoggerTests: XCTestCase {
         logger.logHTTPRequest(endpoint: "/pending", body: [:])
         logger.clearLog()
         logger.logHTTPRequest(endpoint: "/after-clear", body: [:])
-        let queue = logger.writeQueue
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) { queue.resume() }   // disk recovers
 
+        let clicked = Date()
         logger.openLog()
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "Open log must not wait for the disk")
-        XCTAssertNil(contentsWhenOpened, "the file is opened only after pending writes")
+        XCTAssertLessThan(Date().timeIntervalSince(clicked), 0.5, "Open log must not wait for the disk")
+        let mainRan = expectation(description: "main queue ran")
+        DispatchQueue.main.async { mainRan.fulfill() }
+        wait(for: [mainRan], timeout: 5)
+        XCTAssertNil(contentsWhenOpened, "not opened while the writes are still pending")
 
-        wait(for: [opened], timeout: 5)
-        let opensAt = try XCTUnwrap(openedAfter)
-        XCTAssertLessThan(opensAt, logger.openLogTimeout, "opened once the writes landed, not by the timeout fallback")
+        logger.writeQueue.resume()                        // the disk recovers
+        wait(for: [opened], timeout: 10)
         let text = try XCTUnwrap(contentsWhenOpened)
         XCTAssertTrue(text.hasPrefix(header))
         XCTAssertFalse(text.contains("/pending"), "the clear had landed when the file was opened")
         XCTAssertTrue(text.contains("/after-clear"), "the entry logged after the clear had landed too")
     }
 
-    /// When the pending writes land before the timeout, the log opens then, and the timeout firing
-    /// later must not open it a second time.
+    /// When the pending writes land first, the log opens then, and the timeout fallback firing later
+    /// must not open it a second time. The test fires the fallback itself, after the open.
     func testOpenLogTimeoutAfterOpenDoesNotOpenAgain() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 0.5
+        var fireTimeout: (@Sendable () -> Void)?
+        logger.scheduleOpenTimeout = { _, fire in fireTimeout = fire }
         var opens = 0
-        var firstOpenAfter: TimeInterval?
-        let opened = expectation(description: "log opened")
-        let start = Date()
-        logger.openFile = { _ in
-            opens += 1
-            if opens == 1 {
-                firstOpenAfter = Date().timeIntervalSince(start)
-                opened.fulfill()
-            }
-        }
+        logger.openFile = { _ in opens += 1 }
 
         logger.logHTTPRequest(endpoint: "/entry", body: [:])
         logger.openLog()
-        wait(for: [opened], timeout: 3)
-        let firstAt = try XCTUnwrap(firstOpenAfter)
-        XCTAssertLessThan(firstAt, logger.openLogTimeout, "the writes landed first, so the queued open won")
+        drain(logger)
+        XCTAssertEqual(opens, 1, "opened once the writes landed")
 
-        let timeoutPassed = expectation(description: "the timeout has fired")
-        DispatchQueue.main.asyncAfter(deadline: .now() + logger.openLogTimeout + 0.3) { timeoutPassed.fulfill() }
-        wait(for: [timeoutPassed], timeout: 3)
+        try XCTUnwrap(fireTimeout, "Open log schedules a timeout fallback")()   // the timeout fires late
         XCTAssertEqual(opens, 1, "the timeout fallback must not open the log a second time")
     }
 
@@ -111,32 +106,26 @@ final class RequestLoggerTests: XCTestCase {
     /// after that open has happened opens it again.
     func testRepeatedOpenLogClicksWhilePendingOpenOnce() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        logger.openLogTimeout = 3                         // longer than the stall here; a leftover timer does nothing
+        logger.scheduleOpenTimeout = { _, _ in }          // no fallback: only the queued opens count
         var opens = 0
         logger.openFile = { _ in opens += 1 }
-
-        /// Waits until everything queued so far (writes, then their main-thread opens) has run.
-        func drain() {
-            let done = expectation(description: "drained")
-            logger.writeQueue.async { DispatchQueue.main.async { done.fulfill() } }
-            wait(for: [done], timeout: 5)
-        }
 
         logger.writeQueue.suspend()                       // slow disk: the first open is still pending
         logger.openLog()
         logger.openLog()
         logger.openLog()
         logger.writeQueue.resume()
-        drain()
+        drain(logger)
         XCTAssertEqual(opens, 1, "clicks while an open is pending collapse into one")
 
         logger.openLog()                                  // a later click opens again
-        drain()
+        drain(logger)
         XCTAssertEqual(opens, 2)
     }
 
     /// If pending writes never finish (hung disk), "Open log" still opens the log after a timeout,
-    /// and only once: when the writes finally land, the log is not opened a second time.
+    /// and only once: when the writes finally land, the log is not opened a second time. Uses the real
+    /// main-thread timer, which doesn't depend on how fast the system runs the write queue.
     func testOpenLogOpensAfterTimeoutWhenDiskHangs() throws {
         let logger = RequestLogger(logFileURL: logURL)
         logger.openLogTimeout = 0.2
