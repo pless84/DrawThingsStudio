@@ -88,8 +88,13 @@ final class RequestLoggerTests: XCTestCase {
     /// must not open it a second time. The test fires the fallback itself, after the open.
     func testOpenLogTimeoutAfterOpenDoesNotOpenAgain() throws {
         let logger = RequestLogger(logFileURL: logURL)
-        var fireTimeout: (@Sendable () -> Void)?
-        logger.scheduleOpenTimeout = { _, fire in fireTimeout = fire }
+        logger.openLogTimeout = 7                         // not the default, so the delay check below means something
+        var scheduledDelay: TimeInterval?
+        var fireTimeout: (@MainActor @Sendable () -> Void)?
+        logger.scheduleOpenTimeout = { delay, fire in
+            scheduledDelay = delay
+            fireTimeout = fire
+        }
         var opens = 0
         logger.openFile = { _ in opens += 1 }
 
@@ -97,6 +102,7 @@ final class RequestLoggerTests: XCTestCase {
         logger.openLog()
         drain(logger)
         XCTAssertEqual(opens, 1, "opened once the writes landed")
+        XCTAssertEqual(scheduledDelay, 7, "the fallback waits `openLogTimeout`")
 
         try XCTUnwrap(fireTimeout, "Open log schedules a timeout fallback")()   // the timeout fires late
         XCTAssertEqual(opens, 1, "the timeout fallback must not open the log a second time")
@@ -124,8 +130,9 @@ final class RequestLoggerTests: XCTestCase {
     }
 
     /// If pending writes never finish (hung disk), "Open log" still opens the log after a timeout,
-    /// and only once: when the writes finally land, the log is not opened a second time. Uses the real
-    /// main-thread timer, which doesn't depend on how fast the system runs the write queue.
+    /// and only once: when the writes finally land, the log is not opened a second time. The first
+    /// open uses the real main-thread timer, which fires however slowly the system runs the write
+    /// queue; the later steps wait for that queue to drain.
     func testOpenLogOpensAfterTimeoutWhenDiskHangs() throws {
         let logger = RequestLogger(logFileURL: logURL)
         logger.openLogTimeout = 0.2
@@ -146,16 +153,13 @@ final class RequestLoggerTests: XCTestCase {
 
         logger.writeQueue.resume()                        // the disk finally recovers
         resumed = true
-        let drained = expectation(description: "drained")
-        logger.writeQueue.async { DispatchQueue.main.async { drained.fulfill() } }
-        wait(for: [drained], timeout: 5)
+        drain(logger)
         XCTAssertEqual(opens, 1, "the late, queued open must not open the log a second time")
 
-        logger.openLog()                                  // the next click works normally
-        let reopened = expectation(description: "drained again")
-        logger.writeQueue.async { DispatchQueue.main.async { reopened.fulfill() } }
-        wait(for: [reopened], timeout: 5)
-        XCTAssertEqual(opens, 2)
+        logger.scheduleOpenTimeout = { _, _ in }          // the next click must open by the queued path
+        logger.openLog()
+        drain(logger)
+        XCTAssertEqual(opens, 2, "the next click works normally once the disk has recovered")
     }
 
     func testEntryLoggedAfterClearIsKept() throws {

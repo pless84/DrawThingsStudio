@@ -105,10 +105,12 @@ final class RequestLogger {
     /// How long "Open log" waits for pending writes before opening the file anyway.
     var openLogTimeout: TimeInterval = 2
 
-    /// Schedules the "Open log" timeout fallback: runs `fire` on the main thread after `delay`.
-    /// Replaceable for tests, which fire it themselves instead of racing a real timer.
-    var scheduleOpenTimeout: (_ delay: TimeInterval, _ fire: @escaping @Sendable () -> Void) -> Void = { delay, fire in
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fire)
+    /// Schedules the "Open log" timeout fallback: runs `fire` on the main actor after `delay`.
+    /// Test-only seam: tests replace it to fire the fallback themselves instead of racing a real
+    /// timer; app code must not. `fire` is main-actor isolated, so the compiler flags a call off the
+    /// main actor (a warning in Swift 5 mode, an error in Swift 6).
+    var scheduleOpenTimeout: (_ delay: TimeInterval, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void = { delay, fire in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(fire) }
     }
 
     /// The "Open log" request waiting for pending writes, if any (main actor only).
@@ -129,9 +131,7 @@ final class RequestLogger {
                 MainActor.assumeIsolated { self.finishOpen(id, url: url) }
             }
         }
-        scheduleOpenTimeout(openLogTimeout) {
-            MainActor.assumeIsolated { self.finishOpen(id, url: url) }
-        }
+        scheduleOpenTimeout(openLogTimeout) { self.finishOpen(id, url: url) }
     }
 
     /// Opens the file for request `id` unless that request was already served.
