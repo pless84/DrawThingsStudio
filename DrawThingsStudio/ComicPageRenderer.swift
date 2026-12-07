@@ -411,12 +411,14 @@ nonisolated enum ComicPageRenderer {
     /// The body is a superellipse (|x/A|^3.5 + |y/B|^3.5 = 1, A and B the half sides less r).
     /// r is a fifth of the frame's smaller side; a frame that would need more than
     /// `cloudBumpLimit` bumps at that size gets bumps big enough for `cloudBumpHeadroom` fewer
-    /// than the limit, up to `cloudMaxBumpRadius` of the smaller side. Too small for bumps, or
-    /// too thin even then, it is a plain ellipse.
+    /// than the limit, up to `cloudMaxBumpRadius` of the smaller side; one that would need more
+    /// than that many even at the cap is too thin. Too small for bumps, or too thin, it is a plain
+    /// ellipse.
     /// `count` is the number of bumps: `bumpCount`, or up to half as many again (within the
     /// limit) where that leaves part of the lettering area (`textRect`) outside the cloud, the
     /// first that covers it (`letteringIsCovered`); a frame no count covers is a plain ellipse too.
-    /// Cached per frame (`CloudCache`): the editor asks for the same clouds many times a frame.
+    /// Cached by frame size (`CloudCache`): the editor asks for the same clouds many times a
+    /// frame, and a balloon being dragged keeps its size.
     private static func cloudGeometry(frame: CGRect) -> CloudGeometry? {
         cloudCache.geometry(for: frame) { makeCloudGeometry(frame: $0) }
     }
@@ -427,21 +429,31 @@ nonisolated enum ComicPageRenderer {
     /// still add bumps there.
     static let cloudBumpHeadroom = cloudBumpLimit / 20
 
-    /// Recently built clouds by frame, shared by the editor (main actor) and exports (background).
+    /// Recently built clouds by frame size, built at the origin and moved to each frame on the way
+    /// out; shared by the editor (main actor) and exports (background). When full, one entry
+    /// makes way for each new one.
     private final class CloudCache: @unchecked Sendable {
-        private struct Key: Hashable { let x, y, w, h: CGFloat }
+        private struct Key: Hashable { let w, h: CGFloat }
         private let lock = NSLock()
         private var entries: [Key: CloudGeometry?] = [:]
+        static let capacity = 256
 
         func geometry(for frame: CGRect, make: (CGRect) -> CloudGeometry?) -> CloudGeometry? {
-            let key = Key(x: frame.minX, y: frame.minY, w: frame.width, h: frame.height)
-            if let hit = lock.withLock({ entries[key] }) { return hit }
-            let value = make(frame)
-            lock.withLock {
-                if entries.count >= 256 { entries.removeAll(keepingCapacity: true) }
-                entries[key] = .some(value)
+            let key = Key(w: frame.width, h: frame.height)
+            let cached: CloudGeometry?
+            if let hit = lock.withLock({ entries[key] }) {
+                cached = hit
+            } else {
+                cached = make(CGRect(origin: .zero, size: frame.size))
+                lock.withLock {
+                    if entries.count >= Self.capacity, let any = entries.keys.first { entries[any] = nil }
+                    entries[key] = .some(cached)
+                }
             }
-            return value
+            guard let g = cached else { return nil }
+            let dx = frame.minX, dy = frame.minY
+            guard dx != 0 || dy != 0 else { return g }
+            return (g.r, g.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }, g.lengths, g.count)
         }
     }
 
@@ -468,7 +480,9 @@ nonisolated enum ComicPageRenderer {
         guard r >= 0.5, var e = edge(r) else { return nil }
         if bumpCount(e.lengths.last ?? 0, r) > cloudBumpLimit {
             r = min(0.6 * (e.lengths.last ?? 0) / CGFloat(cloudBumpLimit - cloudBumpHeadroom), side * cloudMaxBumpRadius)
-            guard let wider = edge(r), bumpCount(wider.lengths.last ?? 0, r) <= cloudBumpLimit else { return nil }
+            // Past the radius cap the count would climb back to the limit: keep the headroom.
+            guard let wider = edge(r), bumpCount(wider.lengths.last ?? 0, r) <= cloudBumpLimit - cloudBumpHeadroom
+            else { return nil }
             e = wider
         }
         let first = bumpCount(e.lengths.last ?? 0, r)

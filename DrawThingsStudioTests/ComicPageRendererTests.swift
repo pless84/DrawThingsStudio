@@ -293,19 +293,19 @@ final class ComicPageRendererTests: XCTestCase {
             XCTAssertEqual(letteringOutsideCloud(frame), [], "\(frame.size): lettering outside the cloud")
         }
 
-        for size in [CGSize(width: 540, height: 18), CGSize(width: 780, height: 20)] {   // past the limit at r = h / 5;
-                                                                                          // 780 × 20 at the radius cap
+        for size in [CGSize(width: 540, height: 18), CGSize(width: 744, height: 20)] {   // past the limit at r = h / 5;
+                                                                                          // 744 × 20 at the radius cap
             let frame = CGRect(origin: .zero, size: size)
             let (_, bumps) = ComicPageRenderer.cloudParts(frame: frame)
             XCTAssertFalse(bumps.isEmpty, "\(size): still a cloud")
             XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
             XCTAssertGreaterThan(bumps[0].width / 2, size.height * 0.2, "\(size): bigger bumps")
             XCTAssertLessThanOrEqual(bumps[0].width / 2, size.height * ComicPageRenderer.cloudMaxBumpRadius + 1e-9, "\(size)")
-            if size.width == 540 {
+            do {   // headroom under the limit, at the cap too
                 XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit - ComicPageRenderer.cloudBumpHeadroom,
                                          "\(size): room under the limit for the lettering check to add bumps")
             }
-            if size.width == 780 {
+            if size.width == 744 {
                 XCTAssertEqual(bumps[0].width / 2 / size.height, ComicPageRenderer.cloudMaxBumpRadius, accuracy: 0.002,
                                "precondition: \(size) at the radius cap")
             }
@@ -327,7 +327,8 @@ final class ComicPageRendererTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(nearCap, 3, "precondition: the sweep reaches the radius cap")
-        for size in [CGSize(width: 600, height: 6), CGSize(width: 1000, height: 20), CGSize(width: 1, height: 1),
+        for size in [CGSize(width: 600, height: 6), CGSize(width: 760, height: 20), CGSize(width: 1000, height: 20),
+                     CGSize(width: 1, height: 1),
                      CGSize(width: 0, height: 40)] {
             let frame = CGRect(origin: .zero, size: size)
             let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
