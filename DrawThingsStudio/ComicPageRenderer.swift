@@ -356,7 +356,7 @@ nonisolated enum ComicPageRenderer {
     }
 
     /// A balloon's outline as drawn in `frame`, without its tail, for overlap tests: the cloud as
-    /// its inner ellipse and bumps (not unioned; filled, the result is the same).
+    /// its body and bumps (not unioned; filled, the result is the same).
     private static func outline(_ kind: BalloonKind, frame: CGRect) -> CGPath {
         switch kind {
         case .speech: return CGPath(ellipseIn: frame, transform: nil)
@@ -364,7 +364,7 @@ nonisolated enum ComicPageRenderer {
         case .caption: return CGPath(rect: frame, transform: nil)
         case .thought:
             let parts = cloudParts(frame: frame), path = CGMutablePath()
-            path.addEllipse(in: parts.inner)
+            path.addPath(parts.body)
             parts.bumps.forEach { path.addEllipse(in: $0) }
             return path
         }
@@ -396,33 +396,48 @@ nonisolated enum ComicPageRenderer {
         return path
     }
 
-    /// Thought: ellipse with a scalloped edge, drawn inside `frame`.
+    /// Thought: a rounded body with a scalloped edge, drawn inside `frame`. The body and bumps are
+    /// merged in one step (`normalized`), not one union per bump.
     private static func cloudPath(frame: CGRect) -> CGPath {
         let parts = cloudParts(frame: frame)
-        var path: CGPath = CGPath(ellipseIn: parts.inner, transform: nil)
-        for bump in parts.bumps {
-            path = path.union(CGPath(ellipseIn: bump, transform: nil))
-        }
-        return path
+        guard !parts.bumps.isEmpty else { return parts.body }
+        let path = CGMutablePath()
+        path.addPath(parts.body)
+        parts.bumps.forEach { path.addEllipse(in: $0) }
+        return path.normalized()
     }
 
-    /// The cloud's inner ellipse and the circles of its bumps. The bumps share one radius (a fifth
-    /// of the frame's smaller side) and sit on the inner ellipse, inset by that radius, so the
-    /// cloud stays inside `frame` however wide or flat it is. They are spaced evenly along the
-    /// ellipse (by length, not angle), close enough to overlap: at least 8.
-    static func cloudParts(frame: CGRect) -> (inner: CGRect, bumps: [CGRect]) {
-        let r = max(min(frame.width, frame.height) * 0.2, 0.5)
-        let inner = frame.insetBy(dx: r, dy: r)
-        guard inner.width > 0, inner.height > 0 else { return (frame, []) }
-        // The inner ellipse as a polyline, with the length run up to each sample.
-        let samples = 240
-        let points = (0...samples).map { ellipsePoint(inner, CGFloat($0) / CGFloat(samples) * 2 * .pi) }
+    /// Most bumps a cloud gets; a frame that would need more (a thin strip) is drawn as a plain
+    /// ellipse.
+    static let cloudBumpLimit = 160
+
+    /// The cloud's body and the circles of its bumps, all inside `frame`. The bumps share one
+    /// radius r (a fifth of the frame's smaller side) and sit on the body's edge: a superellipse
+    /// (|x/A|^3.5 + |y/B|^3.5 = 1, A and B the half sides less r), fuller than an ellipse towards
+    /// the frame's corners, so the scallops' valleys stay outside the text area
+    /// (`textRect`, as for speech) while the bumps stay inside the frame. They are spaced evenly
+    /// along the edge (by length, not angle), close enough to overlap: at least 8. A frame too
+    /// small for bumps, or needing more than `cloudBumpLimit`, gets a plain ellipse.
+    static func cloudParts(frame: CGRect) -> (body: CGPath, bumps: [CGRect]) {
+        let plain = (body: CGPath(ellipseIn: frame, transform: nil), bumps: [CGRect]())
+        let r = min(frame.width, frame.height) * 0.2
+        let a = frame.width / 2 - r, b = frame.height / 2 - r
+        guard r >= 0.5, a > 0, b > 0 else { return plain }
+        let e: CGFloat = 2 / 3.5
+        // The body's edge as a polyline, with the length run up to each sample.
+        let samples = 360
+        let points = (0...samples).map { i -> CGPoint in
+            let t = CGFloat(i) / CGFloat(samples) * 2 * .pi, c = cos(t), s = sin(t)
+            return CGPoint(x: frame.midX + a * CGFloat(signOf: c, magnitudeOf: pow(abs(c), e)),
+                           y: frame.midY + b * CGFloat(signOf: s, magnitudeOf: pow(abs(s), e)))
+        }
         var lengths: [CGFloat] = [0]
         for i in 1...samples {
             lengths.append(lengths[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
         }
         let perimeter = lengths[samples]
         let count = max(8, Int((perimeter / (r / 0.6)).rounded(.up)))
+        guard count <= cloudBumpLimit else { return plain }
         var bumps: [CGRect] = []
         var j = 1
         for k in 0..<count {
@@ -434,7 +449,10 @@ nonisolated enum ComicPageRenderer {
                             y: points[j - 1].y + (points[j].y - points[j - 1].y) * f)
             bumps.append(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
         }
-        return (inner, bumps)
+        let body = CGMutablePath()
+        body.addLines(between: Array(points.dropLast()))
+        body.closeSubpath()
+        return (body, bumps)
     }
 
     /// Thought tail: 3 shrinking circles from the balloon edge toward the tail point.
@@ -451,16 +469,10 @@ nonisolated enum ComicPageRenderer {
 
     // MARK: - Lettering
 
-    /// Text area for a balloon frame: 15 % inset on each side for speech and shout (keeps the
-    /// rect's corners inside the ellipse), 20 % for thought (inside the cloud, whose scallops dip
-    /// inside the ellipse), 6 % for captions.
+    /// Text area for a balloon frame: 15 % inset on each side for round shapes (speech, thought,
+    /// shout — keeps the rect's corners inside the ellipse and the cloud), 6 % for captions.
     static func textRect(for kind: BalloonKind, in frame: CGRect) -> CGRect {
-        let inset: CGFloat
-        switch kind {
-        case .caption: inset = 0.06
-        case .thought: inset = 0.2
-        case .speech, .shout: inset = 0.15
-        }
+        let inset: CGFloat = isCaption(kind) ? 0.06 : 0.15
         return frame.insetBy(dx: frame.width * inset, dy: frame.height * inset)
     }
 

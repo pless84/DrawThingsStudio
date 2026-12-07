@@ -219,30 +219,55 @@ final class ComicPageRendererTests: XCTestCase {
     }
 
     /// A thought cloud stays inside its frame, however wide, flat or tall: its bumps overlap all
-    /// the way round, and the text area's corners are inside the cloud.
+    /// the way round and stay within `cloudBumpLimit`, and the text area's corners (the same as
+    /// for speech) are inside the cloud. Thin strips and tiny frames get a plain ellipse.
     func testCloudStaysInsideItsFrameAndHoldsItsText() {
-        for size in [CGSize(width: 150, height: 150), CGSize(width: 360, height: 48), CGSize(width: 60, height: 220),
-                     CGSize(width: 200, height: 120), CGSize(width: 40, height: 30)] {
+        var shapes: [CGSize] = [CGSize(width: 150, height: 150), CGSize(width: 360, height: 48),
+                                CGSize(width: 60, height: 220), CGSize(width: 200, height: 120),
+                                CGSize(width: 40, height: 30), CGSize(width: 540, height: 72)]
+        for w in stride(from: 20.0, through: 600, by: 23) {          // aspect sweep at a fixed height
+            shapes.append(CGSize(width: w, height: 80))
+        }
+        var clouds = 0
+        for size in shapes {
             let frame = CGRect(origin: CGPoint(x: 10, y: 20), size: size)
-            let (inner, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
+            guard !bumps.isEmpty else { continue }
+            clouds += 1
             XCTAssertGreaterThanOrEqual(bumps.count, 8, "\(size)")
             for bump in bumps {
                 XCTAssertTrue(frame.insetBy(dx: -1e-6, dy: -1e-6).contains(bump), "\(size): \(bump) leaves the frame")
             }
+            XCTAssertTrue(frame.insetBy(dx: -1e-6, dy: -1e-6).contains(body.boundingBoxOfPath), "\(size)")
             for (a, b) in zip(bumps, bumps.dropFirst() + bumps.prefix(1)) {
                 XCTAssertLessThan(hypot(a.midX - b.midX, a.midY - b.midY), a.width, "\(size): neighbouring bumps overlap")
             }
             func inCloud(_ p: CGPoint) -> Bool {
-                let dx = (p.x - inner.midX) / (inner.width / 2), dy = (p.y - inner.midY) / (inner.height / 2)
-                return dx * dx + dy * dy <= 1
-                    || bumps.contains { hypot(p.x - $0.midX, p.y - $0.midY) <= $0.width / 2 }
+                body.contains(p) || bumps.contains { hypot(p.x - $0.midX, p.y - $0.midY) <= $0.width / 2 }
             }
             let text = ComicPageRenderer.textRect(for: .thought, in: frame)
+            XCTAssertEqual(text, ComicPageRenderer.textRect(for: .speech, in: frame), "same lettering area as speech")
             for corner in [CGPoint(x: text.minX, y: text.minY), CGPoint(x: text.maxX, y: text.minY),
                            CGPoint(x: text.minX, y: text.maxY), CGPoint(x: text.maxX, y: text.maxY)] {
                 XCTAssertTrue(inCloud(corner), "\(size): text corner \(corner) outside the cloud")
             }
         }
+        XCTAssertGreaterThan(clouds, 20, "precondition: most shapes get a scalloped cloud")
+
+        for size in [CGSize(width: 600, height: 6), CGSize(width: 540, height: 18), CGSize(width: 1, height: 1),
+                     CGSize(width: 0, height: 40)] {
+            let frame = CGRect(origin: .zero, size: size)
+            let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            XCTAssertTrue(bumps.isEmpty, "\(size): a plain ellipse")
+            XCTAssertEqual(body.boundingBoxOfPath, CGPath(ellipseIn: frame, transform: nil).boundingBoxOfPath, "\(size)")
+        }
+        // Thin strips and tiny frames still render.
+        let thin = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 600, height: 300), image: nil, cropZoom: 1,
+                                   cropOffset: .zero,
+                                   balloons: [RenderableBalloon(kind: .thought, text: "", frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.01),
+                                                                tail: CGPoint(x: 0.5, y: 0.9))])
+        XCTAssertNotNil(ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 600, height: 300), panels: [thin]), scale: 1))
     }
 
     /// Auto-layout's tails are all drawn: none is left out for running under a later balloon or
@@ -447,5 +472,6 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertGreaterThan(ink.top + ink.bottom, 50, "the T should have been drawn")
         XCTAssertGreaterThan(ink.top, ink.bottom, "PDF T must be upright, like the bitmap")
     }
+
 
 }
