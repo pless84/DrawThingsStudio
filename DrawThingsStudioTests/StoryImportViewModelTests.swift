@@ -140,6 +140,38 @@ final class StoryImportViewModelTests: XCTestCase {
         XCTAssertNil(vm.draft?.chapters[0].failure)
     }
 
+    func testReviewEditsAreDetectedAfterAnImport() async throws {
+        let fake = FakeLLMProvider(responses: [
+            "{\"characters\":[{\"name\":\"Mia\",\"promptFragment\":\"red hair\"}]}",
+            "{\"panels\":[{\"action\":\"A\"},{\"action\":\"B\"}]}"])
+        let vm = StoryImportViewModel(llmFactory: { fake })
+        vm.storyText = "Mia walks in."
+        XCTAssertFalse(vm.hasReviewEdits, "nothing to lose before a review")
+        vm.run()
+        try await waitFor { vm.draft != nil }
+        XCTAssertFalse(vm.hasReviewEdits)
+
+        let d = vm.draft!
+        vm.stageCharacterRename(id: d.characters[0].id, to: "Mira")
+        XCTAssertTrue(vm.hasReviewEdits, "a staged rename counts")
+        vm.startOver()
+        XCTAssertFalse(vm.hasReviewEdits)
+
+        vm.phase = .review(d)
+        XCTAssertTrue(vm.hasReviewEdits, "a draft not produced by this import counts as edited")
+    }
+
+    func testDeletingAPanelCountsAsAReviewEdit() async throws {
+        let fake = FakeLLMProvider(responses: ["{}", "{\"panels\":[{\"action\":\"A\"},{\"action\":\"B\"}]}"])
+        let vm = StoryImportViewModel(llmFactory: { fake })
+        vm.storyText = "Text."
+        vm.run()
+        try await waitFor { vm.draft != nil }
+        let chapter = vm.draft!.chapters[0]
+        vm.deletePanel(chapterID: chapter.id, panelID: chapter.panels[0].id)
+        XCTAssertTrue(vm.hasReviewEdits)
+    }
+
     func testRenamesIgnoredWhileBusy() {
         let (vm, d) = makeVM()
         vm.rerunningChapterID = d.chapters[0].id

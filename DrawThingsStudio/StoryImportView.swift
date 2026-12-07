@@ -43,6 +43,8 @@ final class StoryImportViewModel: ObservableObject {
     @Published var fileError: String?
 
     private var task: Task<Void, Never>?
+    /// The draft as the import produced it, to tell whether the review has been edited.
+    private var importedDraft: ImportDraft?
     /// Token of the current run / re-run. The LLM clients ignore cancellation, so a cancelled task
     /// can finish later; only the task holding the current token may write state.
     private var runToken = UUID()
@@ -88,6 +90,7 @@ final class StoryImportViewModel: ObservableObject {
                     self?.phase = .running(done: done, total: total)
                 }
                 guard let self, self.isCurrent(token) else { return }
+                self.importedDraft = result
                 self.phase = .review(result)
             } catch {
                 guard let self, self.isCurrent(token), !(error is CancellationError) else { return }
@@ -150,7 +153,15 @@ final class StoryImportViewModel: ObservableObject {
         cancel()
         pendingCharacterRenames.removeAll()
         pendingSettingRenames.removeAll()
+        importedDraft = nil
         phase = .input
+    }
+
+    /// The review differs from what the import produced (any edit, re-run or staged rename),
+    /// so going Back would lose work. A draft not produced by `run` counts as edited.
+    var hasReviewEdits: Bool {
+        guard let d = draft else { return false }
+        return d != importedDraft || !pendingCharacterRenames.isEmpty || !pendingSettingRenames.isEmpty
     }
 
     // MARK: File input
@@ -355,6 +366,7 @@ struct StoryImportSheet: View {
 
     /// "" = app defaults, "preset:<uuid>", "project:<uuid>"
     @State private var defaultsChoice = ""
+    @State private var confirmBack = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -507,7 +519,16 @@ struct StoryImportSheet: View {
                 Text(err).font(.callout).foregroundColor(.red)
             }
             HStack {
-                Button("Back") { vm.startOver() }
+                Button("Back") {
+                    if vm.hasReviewEdits { confirmBack = true } else { vm.startOver() }
+                }
+                .confirmationDialog("Discard your changes to this review?", isPresented: $confirmBack) {
+                    Button("Discard and Go Back", role: .destructive) { vm.startOver() }
+                    Button("Keep Reviewing", role: .cancel) {}
+                } message: {
+                    Text("Going back to run the import again loses the renames, merges, deletions and re-runs made here.")
+                }
+                .accessibilityIdentifier("storyImport.back")
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
@@ -529,8 +550,8 @@ struct StoryImportSheet: View {
             if failedParts > 0 {
                 Label("\(failedParts) part\(failedParts == 1 ? "" : "s") of the story could not be scanned for "
                       + "characters and locations, so some may be missing. Click Back and run the import again "
-                      + "to pick them up. A character added later in Story Studio has to be set as speaker and "
-                      + "added to its scenes by hand.",
+                      + "to pick them up (edits made in this review are lost). A character added later in Story "
+                      + "Studio has to be set as speaker and added to its scenes by hand.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundColor(.orange)
                     .accessibilityIdentifier("storyImport.failedCastParts")
