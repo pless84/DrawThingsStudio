@@ -413,7 +413,10 @@ nonisolated enum ComicPageRenderer {
     /// `cloudBumpLimit` bumps at that size gets bumps big enough for the limit, up to
     /// `cloudMaxBumpRadius` of the smaller side. Too small for bumps, or too thin even then, it is
     /// a plain ellipse.
-    private static func cloudGeometry(frame: CGRect) -> (r: CGFloat, points: [CGPoint], lengths: [CGFloat])? {
+    /// `count` is the number of bumps: `bumpCount`, or up to half as many again where that leaves
+    /// part of the lettering area (`textRect`) outside the cloud, the first that covers it
+    /// (`letteringIsCovered`); a frame no count covers is a plain ellipse too.
+    private static func cloudGeometry(frame: CGRect) -> (r: CGFloat, points: [CGPoint], lengths: [CGFloat], count: Int)? {
         func edge(_ r: CGFloat) -> (points: [CGPoint], lengths: [CGFloat])? {
             let a = frame.width / 2 - r, b = frame.height / 2 - r
             guard a > 0, b > 0 else { return nil }
@@ -437,7 +440,56 @@ nonisolated enum ComicPageRenderer {
             guard let wider = edge(r), bumpCount(wider.lengths.last ?? 0, r) <= cloudBumpLimit else { return nil }
             e = wider
         }
-        return (r, e.points, e.lengths)
+        let first = bumpCount(e.lengths.last ?? 0, r)
+        let last = max(first, min(cloudBumpLimit, Int((CGFloat(first) * 1.5).rounded(.up))))
+        let body = CGMutablePath()
+        body.addLines(between: Array(e.points.dropLast()))
+        body.closeSubpath()
+        let text = textRect(for: .thought, in: frame)
+        for count in first...last {
+            let centres = bumpCentres(points: e.points, lengths: e.lengths, count: count)
+            if letteringIsCovered(text, body: body, bumps: centres, r: r, centre: CGPoint(x: frame.midX, y: frame.midY)) {
+                return (r, e.points, e.lengths, count)
+            }
+        }
+        return nil
+    }
+
+    /// `count` points spaced evenly by length along the closed polyline `points` (with `lengths`
+    /// run up to each), starting at its first point.
+    private static func bumpCentres(points: [CGPoint], lengths: [CGFloat], count: Int) -> [CGPoint] {
+        let samples = points.count - 1, perimeter = lengths[samples]
+        var centres: [CGPoint] = []
+        var j = 1
+        for k in 0..<count {
+            let target = perimeter * CGFloat(k) / CGFloat(count)
+            while j < samples, lengths[j] < target { j += 1 }
+            let span = max(lengths[j] - lengths[j - 1], .ulpOfOne)
+            let f = min(max((target - lengths[j - 1]) / span, 0), 1)
+            centres.append(CGPoint(x: points[j - 1].x + (points[j].x - points[j - 1].x) * f,
+                                   y: points[j - 1].y + (points[j].y - points[j - 1].y) * f))
+        }
+        return centres
+    }
+
+    /// Whether the cloud (`body` and bumps of radius r at `bumps`, in order round the body)
+    /// covers `text`. Its edge dips into the cloud only at the valleys, where neighbouring bumps
+    /// meet, and the area's own corners: so it is covered when every pair of neighbours overlaps,
+    /// every valley is outside `text`, and every corner of `text` is in the cloud.
+    private static func letteringIsCovered(_ text: CGRect, body: CGPath, bumps: [CGPoint], r: CGFloat,
+                                           centre: CGPoint) -> Bool {
+        for (a, b) in zip(bumps, bumps.dropFirst() + bumps.prefix(1)) {
+            let d = hypot(b.x - a.x, b.y - a.y)
+            guard d < 2 * r, d > 0 else { return false }
+            let m = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            var nx = (b.y - a.y) / d, ny = (a.x - b.x) / d
+            if nx * (m.x - centre.x) + ny * (m.y - centre.y) < 0 { nx = -nx; ny = -ny }
+            let rise = (r * r - d * d / 4).squareRoot()
+            if text.contains(CGPoint(x: m.x + nx * rise, y: m.y + ny * rise)) { return false }
+        }
+        let corners = [CGPoint(x: text.minX, y: text.minY), CGPoint(x: text.maxX, y: text.minY),
+                       CGPoint(x: text.minX, y: text.maxY), CGPoint(x: text.maxX, y: text.maxY)]
+        return corners.allSatisfy { p in body.contains(p) || bumps.contains { hypot(p.x - $0.x, p.y - $0.y) <= r } }
     }
 
     /// Largest bump radius, as a share of the frame's smaller side. With bumps of radius k·side
@@ -445,7 +497,7 @@ nonisolated enum ComicPageRenderer {
     /// half height is (0.5 − k)·side at the middle but only about 0.908 of that at the text
     /// area's ends (0.35 of the width out, on the superellipse), so the valleys there are at
     /// least 0.908·(0.5 − k) + 0.553k from the centre: 0.351 sides at k = 0.29, still outside the
-    /// text area (0.35, a 15 % inset).
+    /// text area (0.35, a 15 % inset). (`cloudGeometry` checks the lettering is covered anyway.)
     static let cloudMaxBumpRadius: CGFloat = 0.29
 
     /// Bumps of radius r along an edge of length `perimeter`: spaced at most r / 0.6 (so they
@@ -455,26 +507,16 @@ nonisolated enum ComicPageRenderer {
     }
 
     /// The cloud's body and the circles of its bumps, all inside `frame` (see `cloudGeometry`):
-    /// the bumps sit on the body's edge, fuller than an ellipse towards the frame's corners, so
+    /// the bumps sit on the body's edge, fuller than an ellipse towards the frame's corners, and
     /// the scallops' valleys stay outside the text area (`textRect`, as for speech). They are
     /// spaced evenly along the edge (by length, not angle), close enough to overlap, at least 8
     /// and at most `cloudBumpLimit`. A frame with no cloud gets a plain ellipse and no bumps.
     static func cloudParts(frame: CGRect) -> (body: CGPath, bumps: [CGRect]) {
-        guard let (r, points, lengths) = cloudGeometry(frame: frame) else {
+        guard let (r, points, lengths, count) = cloudGeometry(frame: frame) else {
             return (CGPath(ellipseIn: frame, transform: nil), [])
         }
-        let samples = points.count - 1, perimeter = lengths[samples]
-        let count = bumpCount(perimeter, r)
-        var bumps: [CGRect] = []
-        var j = 1
-        for k in 0..<count {
-            let target = perimeter * CGFloat(k) / CGFloat(count)
-            while j < samples, lengths[j] < target { j += 1 }
-            let span = max(lengths[j] - lengths[j - 1], .ulpOfOne)
-            let f = min(max((target - lengths[j - 1]) / span, 0), 1)
-            let c = CGPoint(x: points[j - 1].x + (points[j].x - points[j - 1].x) * f,
-                            y: points[j - 1].y + (points[j].y - points[j - 1].y) * f)
-            bumps.append(CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        let bumps = bumpCentres(points: points, lengths: lengths, count: count).map {
+            CGRect(x: $0.x - r, y: $0.y - r, width: 2 * r, height: 2 * r)
         }
         let body = CGMutablePath()
         body.addLines(between: Array(points.dropLast()))
@@ -494,7 +536,7 @@ nonisolated enum ComicPageRenderer {
 
     /// The vertices of `cloudHull`; nil for a plain-ellipse cloud.
     private static func cloudHullPoints(frame: CGRect) -> [CGPoint]? {
-        guard let (r, points, _) = cloudGeometry(frame: frame) else { return nil }
+        guard let (r, points, _, _) = cloudGeometry(frame: frame) else { return nil }
         let n = points.count - 1
         return (0..<n).map { i -> CGPoint in
             let prev = points[(i + n - 1) % n], next = points[(i + 1) % n], p = points[i]
