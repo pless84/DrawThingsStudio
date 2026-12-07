@@ -664,6 +664,7 @@ struct StoryImporter {
         }
         if let given = chapterTitle, !given.isEmpty { chapter.title = given }
         chapter.sourceText = text
+        chapter.failure = nil       // only the importer sets it; ignore a "failure" key in the model's reply
         return chapter
     }
 

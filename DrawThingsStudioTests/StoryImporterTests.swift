@@ -247,6 +247,14 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertEqual(cast.settings.map(\.name), ["Docks", "Cafe"])
     }
 
+    func testFailureKeyInTheModelsReplyIsIgnored() async throws {
+        let reply = "{\"failure\":\"none\",\"panels\":[{\"action\":\"A\"}]}"
+        let draft = try await StoryImporter(llm: FakeLLMProvider(responses: [castJSON, reply]))
+            .importStory("One chapter.", lorebook: nil, artStyle: "") { _, _ in }
+        XCTAssertEqual(draft.chapters.map(\.failure), [nil])
+        XCTAssertEqual(draft.chapters[0].panels.map(\.action), ["A"])
+    }
+
     func testPanelsThatAreNotAnArrayRetry() async throws {
         let fake = FakeLLMProvider(responses: ["{\"panels\":{\"action\":\"A\"}}",
                                                "{\"panels\":[{\"action\":\"B\"}]}"])
