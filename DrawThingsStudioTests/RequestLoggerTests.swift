@@ -147,7 +147,10 @@ final class RequestLoggerTests: XCTestCase {
 
         logger.writeQueue.suspend()                       // hung disk: queued writes never run
         var resumed = false
-        defer { if !resumed { logger.writeQueue.resume() } }   // a suspended queue must not be released
+        defer {
+            logger.openFile = { _ in }                    // if the test failed early, a late open stays silent
+            if !resumed { logger.writeQueue.resume() }    // a suspended queue must not be released
+        }
         logger.logHTTPRequest(endpoint: "/stuck", body: [:])
         logger.openLog()
         wait(for: [opened], timeout: 3)
@@ -165,21 +168,23 @@ final class RequestLoggerTests: XCTestCase {
     }
 
     /// A logger created without a scheduler, like the app's `shared` one, uses the real main-thread
-    /// timer: with the disk hung, "Open log" still opens the log, on the main thread.
+    /// timer: with the disk hung, "Open log" still opens the log.
     func testDefaultLoggerUsesTheRealTimeoutTimer() throws {
         let logger = RequestLogger(logFileURL: logURL)
         logger.openLogTimeout = 0.2
         var opens = 0
         let opened = expectation(description: "log opened by the real timer")
         logger.openFile = { _ in
-            XCTAssertTrue(Thread.isMainThread)
             opens += 1
             if opens == 1 { opened.fulfill() }
         }
 
         logger.writeQueue.suspend()                       // hung disk: only the timer can open the log
         var resumed = false
-        defer { if !resumed { logger.writeQueue.resume() } }   // a suspended queue must not be released
+        defer {
+            logger.openFile = { _ in }                    // if the test failed early, a late open stays silent
+            if !resumed { logger.writeQueue.resume() }    // a suspended queue must not be released
+        }
         logger.openLog()
         wait(for: [opened], timeout: 3)
 

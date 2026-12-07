@@ -107,11 +107,8 @@ final class RequestLogger {
     /// How long "Open log" waits for pending writes before opening the file anyway.
     var openLogTimeout: TimeInterval = 2
 
-    /// Schedules the "Open log" timeout fallback: runs `fire` on the main actor after `delay`.
-    /// A test seam: tests pass their own to `init` and fire the fallback themselves instead of racing
-    /// a real timer. It is fixed when the logger is created, so the app's `shared` logger always uses
-    /// `mainThreadTimeout`. `fire` is main-actor isolated, so the compiler flags a call off the main
-    /// actor (a warning in Swift 5 mode, an error in Swift 6).
+    /// Runs `fire` on the main actor after `delay`. `fire` is main-actor isolated, so the compiler
+    /// flags a call off the main actor (a warning in Swift 5 mode, an error in Swift 6).
     typealias TimeoutScheduler = (_ delay: TimeInterval, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void
 
     /// The real fallback timer: runs `fire` on the main thread after `delay`.
@@ -119,6 +116,9 @@ final class RequestLogger {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated(fire) }
     }
 
+    /// Schedules the "Open log" timeout fallback. A test seam: tests pass their own to `init` and
+    /// fire the fallback themselves instead of racing a real timer. It is fixed when the logger is
+    /// created, so the app's `shared` logger always uses `mainThreadTimeout`.
     private let scheduleOpenTimeout: TimeoutScheduler
 
     /// The "Open log" request waiting for pending writes, if any (main actor only).
