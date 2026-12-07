@@ -824,6 +824,16 @@ struct StoryStudioView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("storyStudio_statusMessage")
             }
+
+            if let warning = viewModel.modelWarning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .neuInset(cornerRadius: 6)
+                    .accessibilityIdentifier("storyStudio_modelWarning")
+            }
         }
     }
 
@@ -1204,6 +1214,7 @@ struct ProjectSettingsSheet: View {
                 availableModels: assetManager.allModels,
                 selection: $project.baseModelName,
                 isLoading: assetManager.isLoading || assetManager.isCloudLoading,
+                localModels: assetManager.models,
                 onRefresh: { Task { await assetManager.forceRefresh() } }
             )
             .accessibilityIdentifier("projectSettings_model")

@@ -351,6 +351,11 @@ struct WorkflowExecutionView: View {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.red)
                     .font(.caption)
+            } else if !viewModel.warnings.isEmpty {
+                Label(viewModel.warnings.joined(separator: "\n"), systemImage: "questionmark.circle")
+                    .foregroundColor(.orange)
+                    .font(.caption)
+                    .accessibilityIdentifier("workflowExecution_modelWarning")
             }
 
             Spacer()
