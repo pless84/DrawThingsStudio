@@ -137,6 +137,17 @@ final class DrawThingsAssetManager: ObservableObject {
 
     // MARK: - Helpers
 
+    /// Filenames of the models Draw Things reported as local. Empty when the
+    /// local list could not be loaded (model browsing off or not connected).
+    var localModelFilenames: Set<String> {
+        Set(models.map { $0.filename })
+    }
+
+    /// Checks a chosen model against Draw Things' local model files.
+    func checkLocalModel(_ model: String) -> LocalModelCheck {
+        LocalModelCheck.evaluate(model: model, localFilenames: localModelFilenames)
+    }
+
     /// Get model display name for a filename
     func modelDisplayName(for filename: String) -> String {
         if let model = models.first(where: { $0.filename == filename }) {

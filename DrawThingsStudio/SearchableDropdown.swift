@@ -500,6 +500,9 @@ struct ModelSelectorView: View {
     @Binding var selection: String
     var isLoading: Bool = false
     var label: String = "Model"
+    /// Draw Things' local models. When given, entries not in this list are
+    /// marked as cloud catalog entries and the selection is checked against it.
+    var localModels: [DrawThingsModel]? = nil
     var onRefresh: (() -> Void)?
 
     @State private var isExpanded = false
@@ -516,6 +519,16 @@ struct ModelSelectorView: View {
         return availableModels.filter { model in
             model.name.localizedCaseInsensitiveContains(searchText)
         }
+    }
+
+    private var localFilenames: Set<String>? {
+        localModels.map { Set($0.map(\.filename)) }
+    }
+
+    /// True for cloud catalog entries that are not one of Draw Things' local files.
+    private func isCloudOnly(_ model: DrawThingsModel, local: Set<String>?) -> Bool {
+        guard let local else { return false }
+        return !local.contains(model.filename)
     }
 
     private var displayText: String {
@@ -598,6 +611,10 @@ struct ModelSelectorView: View {
 
                             Spacer()
 
+                            if case .notInstalled = selectionCheck {
+                                cloudBadge
+                            }
+
                             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                                 .foregroundColor(.secondary)
                                 .font(.caption)
@@ -657,37 +674,20 @@ struct ModelSelectorView: View {
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 8)
                                     } else {
-                                        ForEach(filteredModels) { model in
-                                            let isSelected = selection == model.filename
-
-                                            Button {
-                                                selection = model.filename
-                                                withAnimation(.easeInOut(duration: 0.2)) {
-                                                    isExpanded = false
-                                                }
-                                            } label: {
-                                                HStack {
-                                                    Text(model.name)
-                                                        .font(.caption)
-                                                        .lineLimit(1)
-                                                        .truncationMode(.middle)
-
-                                                    Spacer()
-
-                                                    if isSelected {
-                                                        Image(systemName: "checkmark")
-                                                            .font(.caption)
-                                                            .foregroundColor(.accentColor)
-                                                    }
-                                                }
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
-                                                .contentShape(Rectangle())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel(model.name)
-                                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                        let local = localFilenames
+                                        let installed = filteredModels.filter { !isCloudOnly($0, local: local) }
+                                        let cloud = filteredModels.filter { isCloudOnly($0, local: local) }
+                                        if local != nil && !installed.isEmpty {
+                                            sectionHeader("Installed in Draw Things")
+                                        }
+                                        ForEach(installed) { model in
+                                            modelRow(model, isCloud: false)
+                                        }
+                                        if !cloud.isEmpty {
+                                            sectionHeader("Cloud catalog – not installed locally")
+                                        }
+                                        ForEach(cloud) { model in
+                                            modelRow(model, isCloud: true)
                                         }
                                     }
                                 }
@@ -709,7 +709,86 @@ struct ModelSelectorView: View {
                     .font(.caption2)
                     .foregroundColor(.neuTextSecondary)
             }
+
+            // Whether the selection is one of Draw Things' local files
+            switch selectionCheck {
+            case .notInstalled:
+                Label("Not installed in Draw Things. Pick a local model.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("model_notInstalledWarning")
+            case .unverified:
+                Label("Can't check this model: turn on “Enable Model Browsing” in Draw Things.", systemImage: "questionmark.circle")
+                    .font(.caption2)
+                    .foregroundColor(.neuTextSecondary)
+                    .accessibilityIdentifier("model_unverifiedHint")
+            case .empty, .local, nil:
+                EmptyView()
+            }
         }
+    }
+
+    /// Check of the selection against the local models; nil when no local list was given.
+    private var selectionCheck: LocalModelCheck? {
+        guard let local = localFilenames else { return nil }
+        return LocalModelCheck.evaluate(model: selection, localFilenames: local)
+    }
+
+    private var cloudBadge: some View {
+        Label("Cloud", systemImage: "cloud")
+            .font(.caption2)
+            .foregroundColor(.neuTextSecondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.neuBackground))
+            .help("Cloud catalog entry, not a model file installed in Draw Things")
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundColor(.neuTextSecondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func modelRow(_ model: DrawThingsModel, isCloud: Bool) -> some View {
+        let isSelected = selection == model.filename
+        return Button {
+            selection = model.filename
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isExpanded = false
+            }
+        } label: {
+            HStack {
+                Text(model.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundColor(isCloud ? .neuTextSecondary : .primary)
+
+                Spacer()
+
+                if isCloud {
+                    cloudBadge
+                }
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption)
+                        .foregroundColor(.accentColor)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isCloud ? "\(model.name), cloud catalog, not installed" : model.name)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

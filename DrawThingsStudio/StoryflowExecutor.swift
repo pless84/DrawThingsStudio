@@ -162,6 +162,13 @@ final class StoryflowExecutor {
     var onInstructionComplete: InstructionCompleteCallback?
     var onProgress: ProgressCallback?
     var onFinish: FinishCallback?
+    /// Called once per distinct warning, e.g. when a model can't be checked.
+    var onWarning: (@MainActor (String) -> Void)?
+
+    /// Filenames of Draw Things' local models. Each generation checks the current
+    /// model against them; empty means the local list is unknown (warn, don't block).
+    var localModelFilenames: Set<String> = []
+    private var reportedWarnings: Set<String> = []
 
     // MARK: - Initialization
 
@@ -242,6 +249,7 @@ final class StoryflowExecutor {
 
         // Reset state for new execution
         state = StoryflowExecutionState(workingDirectory: state.workingDirectory)
+        reportedWarnings = []
 
         var instructionIndex = 0
 
@@ -475,6 +483,10 @@ final class StoryflowExecutor {
 
         logger.info("Generating via \(modeDescription)")
 
+        if let failure = localModelFailure(instruction) {
+            return (failure, [])
+        }
+
         // Generate image
         do {
             onProgress?(.starting)
@@ -536,6 +548,10 @@ final class StoryflowExecutor {
 
         logger.info("Generating via \(modeDescription) (no file save)")
 
+        if let failure = localModelFailure(instruction) {
+            return (failure, [])
+        }
+
         do {
             onProgress?(.starting)
 
@@ -560,6 +576,27 @@ final class StoryflowExecutor {
         } catch {
             return (.failed(instruction, error: "Generation failed (\(modeDescription)): \(error.localizedDescription)"), [])
         }
+    }
+
+    // MARK: - Local Model Check
+
+    /// Fails the instruction when the current model is not one of Draw Things'
+    /// local files (a cloud catalog name makes Draw Things generate noise).
+    /// Reports a warning instead when the local model list is unknown.
+    private func localModelFailure(_ instruction: WorkflowInstruction) -> StoryflowInstructionResult? {
+        let result = LocalModelCheck.evaluate(
+            [(state.config.model, "model"), (state.config.refinerModel, "refiner model")],
+            localFilenames: localModelFilenames
+        )
+        if let error = result.error {
+            return .failed(instruction, error: error + " Change the model in the workflow's config.")
+        }
+        for warning in result.warnings where !reportedWarnings.contains(warning) {
+            reportedWarnings.insert(warning)
+            logger.warning("\(warning)")
+            onWarning?(warning)
+        }
+        return nil
     }
 
     // MARK: - Mask Operations

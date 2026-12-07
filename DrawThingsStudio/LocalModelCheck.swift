@@ -1,0 +1,67 @@
+//
+//  LocalModelCheck.swift
+//  DrawThingsStudio
+//
+//  Checks a chosen model name against Draw Things' local model files.
+//
+//  The model pickers also list cloud catalog entries (CloudModelCatalog). Their
+//  "filename" is a catalog identifier such as `flux-2-klein-9b-kv`, not a file
+//  Draw Things has on disk. Sending one to Draw Things makes it generate noise
+//  instead of an image, so generation is blocked when the local model list is
+//  known and the model is not in it.
+//
+
+import Foundation
+
+nonisolated enum LocalModelCheck: Equatable {
+    /// No model chosen.
+    case empty
+    /// The model is one of Draw Things' local model files.
+    case local
+    /// Draw Things sent its local model list and the model is not in it.
+    case notInstalled(model: String)
+    /// Draw Things sent no local model list (model browsing off or not
+    /// connected), so the model cannot be checked.
+    case unverified(model: String)
+
+    /// Checks `model` against the filenames of Draw Things' local models.
+    /// An empty `localFilenames` means the local list is unknown.
+    static func evaluate(model: String, localFilenames: Set<String>) -> LocalModelCheck {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return .empty }
+        if localFilenames.isEmpty { return .unverified(model: trimmed) }
+        return localFilenames.contains(trimmed) ? .local : .notInstalled(model: trimmed)
+    }
+
+    /// Error to show instead of generating, or nil if generation may go ahead.
+    /// `role` names the model in the message, e.g. "model" or "refiner model".
+    func blockingError(role: String = "model") -> String? {
+        guard case .notInstalled(let model) = self else { return nil }
+        return "The \(role) “\(model)” is not installed in Draw Things (it is probably a cloud catalog name, not a local file). Pick a local model from the list."
+    }
+
+    /// Warning to show while still generating, or nil if there is nothing to warn about.
+    func warning(role: String = "model") -> String? {
+        guard case .unverified(let model) = self else { return nil }
+        return "Can't check that the \(role) “\(model)” is installed: Draw Things sent no local model list. Turn on “Enable Model Browsing” in Draw Things settings and refresh the models."
+    }
+
+    /// Checks several models at once (e.g. model and refiner model).
+    /// Returns the first blocking error, if any, and the distinct warnings in order.
+    static func evaluate(
+        _ models: [(model: String, role: String)],
+        localFilenames: Set<String>
+    ) -> (error: String?, warnings: [String]) {
+        var warnings: [String] = []
+        for (model, role) in models {
+            let check = evaluate(model: model, localFilenames: localFilenames)
+            if let error = check.blockingError(role: role) {
+                return (error, [])
+            }
+            if let warning = check.warning(role: role), !warnings.contains(warning) {
+                warnings.append(warning)
+            }
+        }
+        return (nil, warnings)
+    }
+}
