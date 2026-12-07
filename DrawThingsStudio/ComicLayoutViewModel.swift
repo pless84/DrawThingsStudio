@@ -352,9 +352,10 @@ final class ComicLayoutViewModel: ObservableObject {
     }
 
     /// The balloon being dragged in the editor (move, resize or tail), the drag's `token`, and the
-    /// balloon's stored frame then. `droppedTail`: when the drag started, the tail had no room and
-    /// was not drawn (it was not hidden inside the stored frame), so the tail can travel with the
-    /// balloon.
+    /// balloon's stored frame then. `droppedTail`: when the drag started, the renderer had moved
+    /// the tail off the grown balloon and then left it out for lack of room, so the tail can travel
+    /// with the balloon. A stored tail outside the drawn balloon left out for lack of room (e.g.
+    /// behind a later balloon) is not dropped: it keeps pointing where the user aimed it.
     private struct BalloonGesture {
         let id: UUID
         let token: UUID
@@ -378,7 +379,7 @@ final class ComicLayoutViewModel: ObservableObject {
         let tail = CGPoint(x: b.tailX, y: b.tailY)
         var dropped: DroppedTail?
         if b.kind != .caption, drawnTail(for: b) == nil, !storedFrame(b).contains(tail),
-           let n = drawnFrame(for: b) {
+           let n = drawnFrame(for: b), n.contains(tail) {
             dropped = DroppedTail(tail: CGPoint(x: tail.x, y: tail.y < b.y ? n.minY - 0.03 : n.maxY + 0.03),
                                   drawnFrame: n, stored: tail)
         }
@@ -393,25 +394,33 @@ final class ComicLayoutViewModel: ObservableObject {
         balloonGesture = nil
     }
 
-    /// Moves a dropped tail along with the balloon's new `frame`, just outside it on its side. The
-    /// renderer draws it there only with room (tip inside the panel, the tail clear of the panel
-    /// edge and of balloons drawn later) and leaves it out otherwise, so it reappears once there
-    /// is room. Exception: when it has no room at the new place but the balloon as drawn still
+    /// Moves a dropped tail along with the balloon's new `frame`, just outside it on its side, kept
+    /// inside the panel (`ComicPageRenderer.clampedTip`). The renderer draws it there only with
+    /// room (tip inside the panel, the tail clear of the panel edge and of balloons drawn later)
+    /// and leaves it out otherwise, so it reappears once there is room. Exception: when it has no
+    /// room at the new place (or would land past the panel edge) but the balloon as drawn still
     /// covers the tail stored when the drag started (a resize or a nudge), that stored tail is
     /// kept, so it comes back as before (e.g. as the text shrinks).
     private func carryDroppedTail(_ b: ComicBalloon, _ dropped: DroppedTail, to frame: CGRect) {
         let dx = frame.minX - dropped.drawnFrame.minX, dy = frame.minY - dropped.drawnFrame.minY
-        let tail = CGPoint(x: dropped.tail.x + dx, y: dropped.tail.y + dy)
-        var kept = tail
-        if let own = drawnFrame(for: b), own.contains(dropped.stored) {
-            var room = tail.x > 0 && tail.x < 1 && tail.y > 0 && tail.y < 1
-            if room, let placement = b.placement, let size = panelSize(for: placement) {
-                let others = placement.balloons.filter { $0.id != b.id }.compactMap { drawnFrame(for: $0) }
-                room = ComicPageRenderer.tailIsClear(b.kind, frame: own, tip: tail, others: others, panelSize: size)
-            }
-            if !room { kept = dropped.stored }
+        let carried = CGPoint(x: dropped.tail.x + dx, y: dropped.tail.y + dy)
+        let tail = clampedTail(b, carried)
+        b.tailX = Double(tail.x); b.tailY = Double(tail.y)
+        // No room there (past the panel edge, or the renderer leaves it out): keep the stored tail
+        // if the balloon covers it, rather than draw a stub on the edge.
+        if tail != carried || drawnTail(for: b) == nil, let own = drawnFrame(for: b), own.contains(dropped.stored) {
+            b.tailX = Double(dropped.stored.x); b.tailY = Double(dropped.stored.y)
         }
-        b.tailX = Double(kept.x); b.tailY = Double(kept.y)
+    }
+
+    /// `p` kept inside the balloon's panel the way the renderer keeps a tail tip
+    /// (`ComicPageRenderer.clampedTip`), so a tail dragged or carried to the edge stays drawn.
+    func clampedTail(_ b: ComicBalloon, _ p: CGPoint) -> CGPoint {
+        guard let placement = b.placement, let size = panelSize(for: placement), let n = drawnFrame(for: b) else {
+            let m = ComicPageRenderer.tipInset
+            return CGPoint(x: min(max(p.x, m), 1 - m), y: min(max(p.y, m), 1 - m))
+        }
+        return ComicPageRenderer.clampedTip(p, kind: b.kind, frame: n, panelSize: size)
     }
 
     private func storedFrame(_ b: ComicBalloon) -> CGRect {

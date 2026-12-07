@@ -176,8 +176,22 @@ enum ComicAutoLayout {
     /// aimed into the strip beside the next balloon (at least 0.1 wide). With no such strip (full
     /// width), it points sideways and down to the middle of the panel margin, halfway into the gap
     /// below, alternating sides in reading order. Captions have no tail and are left alone.
+    /// A tail that would still reach a balloon further down (two balloons on the same side with a
+    /// short one between them) stops halfway into the gap above it: the renderer leaves out a tail
+    /// under a later balloon.
     private static func keepTailsClear(_ slots: inout [PlannedBalloon?], rtl: Bool) {
         let visible = slots.indices.filter { slots[$0] != nil }
+        defer {
+            for (k, i) in visible.enumerated() {
+                guard var b = slots[i], b.kind != .caption else { continue }
+                for j in visible.dropFirst(k + 1) {
+                    guard let later = slots[j]?.frame, later.minY > b.frame.maxY,
+                          (later.minX...later.maxX).contains(b.tail.x), b.tail.y > later.minY - 0.01 else { continue }
+                    b.tail.y = (b.frame.maxY + later.minY) / 2
+                }
+                slots[i] = b
+            }
+        }
         for (k, i) in visible.enumerated() where k + 1 < visible.count {
             guard var b = slots[i], b.kind != .caption, let next = slots[visible[k + 1]]?.frame,
                   (next.minX...next.maxX).contains(b.tail.x), b.tail.y > next.minY else { continue }

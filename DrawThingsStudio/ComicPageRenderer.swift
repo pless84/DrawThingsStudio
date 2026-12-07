@@ -219,19 +219,22 @@ nonisolated enum ComicPageRenderer {
     /// If a balloon drawn later (on top) would cover the moved tip, the tip stops halfway to that
     /// balloon, or the tail is dropped when there is no room.
     ///
-    /// Any tail drawn outside its balloon needs room: its tip strictly inside the panel (off the
-    /// borders), and the tail as drawn (`tailIsClear`) inside the panel and clear of every balloon
-    /// drawn later (on top). Without room it is left out; it comes back once there is room.
+    /// A stored tail is first pulled just inside the panel (`clampedTip`), so a tail stored on or
+    /// past the border is drawn at the edge. Any tail drawn outside its balloon needs room: its tip
+    /// strictly inside the panel (off the borders), and the tail as drawn (`tailIsClear`) inside
+    /// the panel and clear of the outlines of the balloons drawn later (on top). Without room it is
+    /// left out; it comes back once there is room.
     static func drawnTails(_ balloons: [RenderableBalloon], panelSize: CGSize) -> [CGPoint?] {
         let layouts = balloons.map { layoutFrame($0, panelSize: panelSize) }
         func hasRoom(_ i: Int, _ tip: CGPoint) -> Bool {
             tip.x > 0 && tip.x < 1 && tip.y > 0 && tip.y < 1
                 && tailIsClear(balloons[i].kind, frame: layouts[i], tip: tip,
-                               others: Array(layouts[(i + 1)...]), panelSize: panelSize)
+                               others: balloons.indices.dropFirst(i + 1).map { (balloons[$0].kind, layouts[$0]) },
+                               panelSize: panelSize)
         }
         return balloons.indices.map { i -> CGPoint? in
             let b = balloons[i], n = layouts[i]
-            var tail = b.tail
+            var tail = clampedTip(b.tail, kind: b.kind, frame: n, panelSize: panelSize)
             guard n.contains(tail) else { return hasRoom(i, tail) ? tail : nil }
             guard !b.frame.contains(b.tail) else { return nil }
             let laterOnTip = layouts[(i + 1)...].filter { $0.minX <= tail.x && tail.x <= $0.maxX }
@@ -312,11 +315,29 @@ nonisolated enum ComicPageRenderer {
         atan2((p.y - frame.midY) / max(frame.height, 1), (p.x - frame.midX) / max(frame.width, 1))
     }
 
+    /// How far inside the panel border (normalized) a tail tip is kept.
+    static let tipInset: CGFloat = 0.002
+
+    /// `tip` pulled inside the panel: `tipInset` from the border, plus, for a thought balloon
+    /// drawn in `frame`, the radius of its last tail circle (which is centred on the tip), so the
+    /// tail drawn there fits. All normalized within a panel of `panelSize`.
+    static func clampedTip(_ tip: CGPoint, kind: BalloonKind, frame: CGRect, panelSize: CGSize) -> CGPoint {
+        let w = max(panelSize.width, 1), h = max(panelSize.height, 1)
+        var r: CGFloat = 0
+        if case .thought = kind {
+            r = thoughtTailCircles(frame: CGRect(x: 0, y: 0, width: frame.width * w, height: frame.height * h),
+                                   to: .zero).last.map { $0.width / 2 } ?? 0
+        }
+        let mx = min(tipInset + r / w, 0.5), my = min(tipInset + r / h, 0.5)
+        return CGPoint(x: min(max(tip.x, mx), 1 - mx), y: min(max(tip.y, my), 1 - my))
+    }
+
     /// Whether a `kind` balloon's tail, drawn from `frame` to `tip`, stays inside the panel and
-    /// overlaps none of `others` (all normalized within a panel of `panelSize`). Uses the shape
-    /// actually drawn: the wedge for speech and shout, the three circles for thought.
-    static func tailIsClear(_ kind: BalloonKind, frame: CGRect, tip: CGPoint, others: [CGRect],
-                            panelSize: CGSize) -> Bool {
+    /// overlaps none of the `others` balloons' outlines as drawn (all normalized within a panel of
+    /// `panelSize`). Uses the shapes actually drawn: the wedge for speech and shout, the three
+    /// circles for thought; the ellipse, burst, cloud or box of each other balloon.
+    static func tailIsClear(_ kind: BalloonKind, frame: CGRect, tip: CGPoint,
+                            others: [(kind: BalloonKind, frame: CGRect)], panelSize: CGSize) -> Bool {
         let w = max(panelSize.width, 1), h = max(panelSize.height, 1)
         func points(_ r: CGRect) -> CGRect { CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h) }
         let f = points(frame), t = CGPoint(x: tip.x * w, y: tip.y * h)
@@ -331,7 +352,22 @@ nonisolated enum ComicPageRenderer {
             tail = circles
         }
         guard CGRect(x: 0, y: 0, width: w, height: h).contains(tail.boundingBoxOfPath) else { return false }
-        return !others.contains { tail.intersects(CGPath(rect: points($0), transform: nil)) }
+        return !others.contains { tail.intersects(outline($0.kind, frame: points($0.frame))) }
+    }
+
+    /// A balloon's outline as drawn in `frame`, without its tail, for overlap tests: the cloud as
+    /// its inner ellipse and bumps (not unioned; filled, the result is the same).
+    private static func outline(_ kind: BalloonKind, frame: CGRect) -> CGPath {
+        switch kind {
+        case .speech: return CGPath(ellipseIn: frame, transform: nil)
+        case .shout: return burstPath(frame: frame)
+        case .caption: return CGPath(rect: frame, transform: nil)
+        case .thought:
+            let parts = cloudParts(frame: frame), path = CGMutablePath()
+            path.addEllipse(in: parts.inner)
+            parts.bumps.forEach { path.addEllipse(in: $0) }
+            return path
+        }
     }
 
     /// Triangular tail whose base sits on the balloon edge nearest the tail point.
@@ -362,18 +398,25 @@ nonisolated enum ComicPageRenderer {
 
     /// Thought: ellipse with a scalloped edge made of 10 bumps.
     private static func cloudPath(frame: CGRect) -> CGPath {
+        let parts = cloudParts(frame: frame)
+        var path: CGPath = CGPath(ellipseIn: parts.inner, transform: nil)
+        for bump in parts.bumps {
+            path = path.union(CGPath(ellipseIn: bump, transform: nil))
+        }
+        return path
+    }
+
+    /// The cloud's inner ellipse and the circles of its bumps.
+    private static func cloudParts(frame: CGRect) -> (inner: CGRect, bumps: [CGRect]) {
         let bumps = 10
         let inner = frame.insetBy(dx: frame.width * 0.08, dy: frame.height * 0.08)
-        var path: CGPath = CGPath(ellipseIn: inner, transform: nil)
-        for i in 0..<bumps {
+        return (inner, (0..<bumps).map { i in
             let t = CGFloat(i) / CGFloat(bumps) * 2 * .pi
             let c = ellipsePoint(inner, t)
             let next = ellipsePoint(inner, t + 2 * .pi / CGFloat(bumps))
             let r = hypot(next.x - c.x, next.y - c.y) * 0.6
-            path = path.union(CGPath(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r),
-                                     transform: nil))
-        }
-        return path
+            return CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
+        })
     }
 
     /// Thought tail: 3 shrinking circles from the balloon edge toward the tail point.

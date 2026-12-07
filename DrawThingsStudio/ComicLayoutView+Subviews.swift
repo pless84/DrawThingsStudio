@@ -335,11 +335,10 @@ struct ComicPageEditorView: View {
                                                                                location: value.startLocation) { tail }
                                     if isNew { tailStart = drag; vm.beginBalloonGesture(b, token: drag.id) }
                                     let start = drag.value
-                                    // Just inside the panel: the renderer leaves out a tip on its border.
-                                    let edge = 0.002
-                                    let p = CGPoint(
-                                        x: min(max(start.x + value.translation.width / (slot.width * s), edge), 1 - edge),
-                                        y: min(max(start.y + value.translation.height / (slot.height * s), edge), 1 - edge))
+                                    // Kept inside the panel as the renderer keeps tips, so the tail stays drawn.
+                                    let p = vm.clampedTail(b, CGPoint(
+                                        x: start.x + value.translation.width / (slot.width * s),
+                                        y: start.y + value.translation.height / (slot.height * s)))
                                     vm.updateBalloon(b, frame: nil, tail: p, text: nil)
                                 }
                                 .onEnded { _ in vm.endBalloonGesture(tailStart?.id); tailStart = nil }

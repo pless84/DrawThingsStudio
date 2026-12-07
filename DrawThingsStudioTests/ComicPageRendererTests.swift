@@ -145,23 +145,23 @@ final class ComicPageRendererTests: XCTestCase {
         let tip = CGPoint(x: 0.4, y: 0.8)
         // 5 pt right of the tip: clear of the wedge's point, inside the last thought circle (≈9.5 pt).
         let beside = CGRect(x: (240.0 + 5) / 600, y: 0.78, width: 0.2, height: 0.04)
-        XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [beside], panelSize: panel))
-        XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: tip, others: [beside], panelSize: panel))
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(.speech, beside)], panelSize: panel))
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: tip, others: [(.speech, beside)], panelSize: panel))
         XCTAssertTrue(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: tip, others: [], panelSize: panel))
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip,
-                                                     others: [CGRect(x: 0.35, y: 0.75, width: 0.1, height: 0.1)],
+                                                     others: [(.speech, CGRect(x: 0.35, y: 0.75, width: 0.1, height: 0.1))],
                                                      panelSize: panel), "a balloon over the tip")
 
         // 3 pt from the left edge: a wedge fits, the last thought circle crosses the edge.
         let edgeTip = CGPoint(x: 3.0 / 600, y: 0.8)
         XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: edgeTip, others: [], panelSize: panel))
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: edgeTip, others: [], panelSize: panel))
-        XCTAssertTrue(ComicPageRenderer.tailIsClear(.caption, frame: frame, tip: edgeTip, others: [beside], panelSize: panel))
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.caption, frame: frame, tip: edgeTip, others: [(.speech, beside)], panelSize: panel))
     }
 
     /// A tail moved off a balloon grown to end just short of the panel bottom has no room: it is
-    /// left out rather than drawn with its tip on the border. A stored tail on the border, or one
-    /// whose thought circles cross it, is left out too; just inside, a speech tail is drawn.
+    /// left out rather than drawn with its tip on the border. A stored tail on or past the border
+    /// is drawn just inside it, a thought tail far enough in for its last circle.
     func testTailsWithoutRoomAtThePanelEdgeAreLeftOut() throws {
         let panel = CGSize(width: 600, height: 900)
         let text = String(repeating: "word ", count: 40)
@@ -179,13 +179,72 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(ComicPageRenderer.drawnTails([grown], panelSize: panel), [nil],
                        "no room below: left out, not drawn on the border")
 
-        let free = RenderableBalloon(kind: .speech, text: "Hi", frame: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1),
-                                     tail: CGPoint(x: 0.3, y: 1))
-        XCTAssertEqual(ComicPageRenderer.drawnTails([free], panelSize: panel), [nil], "a tip on the border")
-        let inside = RenderableBalloon(kind: .speech, text: "Hi", frame: free.frame, tail: CGPoint(x: 0.3, y: 0.998))
-        XCTAssertEqual(ComicPageRenderer.drawnTails([inside], panelSize: panel), [inside.tail])
-        let thought = RenderableBalloon(kind: .thought, text: "Hi", frame: free.frame, tail: inside.tail)
-        XCTAssertEqual(ComicPageRenderer.drawnTails([thought], panelSize: panel), [nil], "circles cross the border")
+        // A stored tip on or past the border (saved by older versions) is drawn just inside it.
+        let inset = ComicPageRenderer.tipInset
+        for stored in [CGPoint(x: 0.3, y: 1), CGPoint(x: 0.3, y: 1.04)] {
+            let onBorder = RenderableBalloon(kind: .speech, text: "Hi",
+                                             frame: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1), tail: stored)
+            XCTAssertEqual(ComicPageRenderer.drawnTails([onBorder], panelSize: panel), [CGPoint(x: 0.3, y: 1 - inset)])
+        }
+        let corner = RenderableBalloon(kind: .speech, text: "Hi", frame: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1),
+                                       tail: CGPoint(x: -0.2, y: 0.6))
+        XCTAssertEqual(ComicPageRenderer.drawnTails([corner], panelSize: panel), [CGPoint(x: inset, y: 0.6)])
+        // A thought tip is kept far enough inside for its last circle.
+        let thought = RenderableBalloon(kind: .thought, text: "Hi", frame: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1),
+                                        tail: CGPoint(x: 0.3, y: 1))
+        let tip = try XCTUnwrap(ComicPageRenderer.drawnTails([thought], panelSize: panel)[0], "drawn just inside")
+        XCTAssertLessThan(tip.y, 1 - inset, "further in than a speech tip")
+        let thoughtFrame = ComicPageRenderer.layoutFrame(thought, panelSize: panel)
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: thoughtFrame, tip: CGPoint(x: tip.x, y: tip.y + 0.003),
+                                                     others: [], panelSize: panel), "no room any further out")
+    }
+
+    /// The tail is tested against what later balloons draw, not their frames: a wedge past the
+    /// corner of a speech or shout balloon's frame is clear of it, not of a caption's box, nor of
+    /// a thought cloud, whose bumps reach past its frame.
+    func testTailIsClearUsesTheOtherBalloonsOutlines() {
+        let panel = CGSize(width: 600, height: 900)
+        let frame = CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1)
+        let tip = CGPoint(x: 0.3, y: 0.35)
+        // A frame whose top-left corner the wedge (pointing straight down at x = 0.3) crosses.
+        let past = CGRect(x: 0.32, y: 0.22, width: 0.4, height: 0.2)
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(.caption, past)],
+                                                     panelSize: panel), "a caption's box covers the wedge")
+        for kind in [BalloonKind.speech, .shout] {
+            XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(kind, past)],
+                                                        panelSize: panel), "clear of the \(kind) outline")
+        }
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [(.thought, past)],
+                                                     panelSize: panel), "under the cloud's left bump")
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip,
+                                                     others: [(.speech, CGRect(x: 0.25, y: 0.3, width: 0.1, height: 0.1))],
+                                                     panelSize: panel), "an ellipse over the tip")
+    }
+
+    /// Auto-layout's tails are all drawn: none is left out for running under a later balloon or
+    /// off the panel, in narrow, widened and full-width stacks, left-to-right and right-to-left.
+    /// Not checked: a tail right above a thought cloud in a full-width stack, which the cloud's
+    /// bumps (reaching well above a wide, flat cloud's frame) really do cover.
+    func testAutoLayoutTailsAreDrawn() {
+        let panel = CGSize(width: 400, height: 300)
+        for count in 1...5 {
+            for words in [1, 6, 14] {
+                for rtl in [false, true] {
+                    let lines = (0..<count).map { i in
+                        DialogueLine(speakerCharacterId: nil, speakerName: "A\(i)",
+                                     text: Array(repeating: "word", count: words + i).joined(separator: " "),
+                                     kind: i == count - 1 && count > 1 ? .thought : (i == 1 ? .shout : .speech))
+                    }
+                    let planned = ComicAutoLayout.planBalloons(narration: "Meanwhile.", dialogue: lines, rtl: rtl)
+                    let balloons = planned.map { RenderableBalloon(kind: $0.kind, text: $0.text, frame: $0.frame, tail: $0.tail) }
+                    let tails = ComicPageRenderer.drawnTails(balloons, panelSize: panel)
+                    for (k, (b, tail)) in zip(balloons, tails).enumerated() where b.kind != .caption {
+                        if k + 1 < balloons.count, balloons[k + 1].kind == .thought, b.frame.width > 0.8 { continue }
+                        XCTAssertNotNil(tail, "\(count) lines of \(words)+ words, rtl \(rtl): \(b.kind) tail left out")
+                    }
+                }
+            }
+        }
     }
 
     func testUpwardTailOfBottomBalloonStaysAbove() throws {
