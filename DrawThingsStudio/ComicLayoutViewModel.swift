@@ -322,10 +322,13 @@ final class ComicLayoutViewModel: ObservableObject {
     /// (`beginBalloonGesture`) that happens once, at the start, not on every step. A new tail
     /// dragged into the drawn (grown) balloon also stores the drawn frame, so the tail counts as
     /// hidden there; during a drag this is decided against the frame the drag started with, so
-    /// passing through the balloon leaves its frame as it was. Text and kind edits leave the stored
-    /// tail alone: the renderer moves it off the balloon as the text grows and back as it shrinks.
+    /// passing through the balloon leaves its frame as it was. A tail drawn without room when the
+    /// drag started moves along with the balloon, just outside it. Text and kind edits leave the
+    /// stored tail alone: the renderer moves it off the balloon as the text grows and back as it
+    /// shrinks.
     func updateBalloon(_ b: ComicBalloon, frame: CGRect?, tail: CGPoint?, text: String?) {
-        let gestureFrame = balloonGesture?.id == b.id ? balloonGesture?.frame : nil
+        let gesture = balloonGesture?.id == b.id ? balloonGesture : nil
+        let gestureFrame = gesture?.frame
         if let tail {
             if frame == nil {
                 if let start = gestureFrame { storeFrame(b, start) }
@@ -337,7 +340,13 @@ final class ComicLayoutViewModel: ObservableObject {
         } else if frame != nil, gestureFrame == nil {
             keepDrawnTail(b)
         }
-        if let frame { setFrame(b, frame) }
+        if let frame {
+            if tail == nil, let dropped = gesture?.droppedTail {
+                b.tailX = Double(dropped.tail.x + frame.minX - dropped.drawnFrame.minX)
+                b.tailY = Double(dropped.tail.y + frame.minY - dropped.drawnFrame.minY)
+            }
+            setFrame(b, frame)
+        }
         if let text { b.text = text }
         b.userEdited = true
         noteChanged(b.placement?.page)
@@ -345,12 +354,26 @@ final class ComicLayoutViewModel: ObservableObject {
     }
 
     /// The balloon being dragged in the editor (move, resize or tail) and its stored frame then.
-    private var balloonGesture: (id: UUID, frame: CGRect)?
+    /// `droppedTail`: when the drag started, the tail had no room and was not drawn (it was not
+    /// hidden inside the stored frame); it holds that tail placed just outside the drawn frame, on
+    /// its side, and the drawn frame, so the tail travels with the balloon.
+    private struct BalloonGesture {
+        let id: UUID
+        let frame: CGRect
+        let droppedTail: (tail: CGPoint, drawnFrame: CGRect)?
+    }
+    private var balloonGesture: BalloonGesture?
 
     /// Starts an editor drag on the balloon: stores its tail where it is drawn, once for the drag.
     func beginBalloonGesture(_ b: ComicBalloon) {
         keepDrawnTail(b)
-        balloonGesture = (b.id, storedFrame(b))
+        let tail = CGPoint(x: b.tailX, y: b.tailY)
+        var dropped: (tail: CGPoint, drawnFrame: CGRect)?
+        if b.kind != .caption, drawnTail(for: b) == nil, !storedFrame(b).contains(tail),
+           let n = drawnFrame(for: b) {
+            dropped = (CGPoint(x: tail.x, y: tail.y < b.y ? n.minY - 0.03 : n.maxY + 0.03), n)
+        }
+        balloonGesture = BalloonGesture(id: b.id, frame: storedFrame(b), droppedTail: dropped)
     }
 
     func endBalloonGesture() { balloonGesture = nil }

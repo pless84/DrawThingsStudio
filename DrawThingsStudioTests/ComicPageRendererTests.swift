@@ -155,6 +155,16 @@ final class ComicPageRendererTests: XCTestCase {
         let stopped = try XCTUnwrap(ComicPageRenderer.drawnTails([b, above], panelSize: tailPanel)[0])
         XCTAssertEqual(stopped.y, grown.minY - 0.01, accuracy: 1e-9)
         XCTAssertFalse(above.frame.contains(stopped))
+
+        // No room: a later balloon reaching into the gap above, or a balloon at the panel top.
+        let overlapping = RenderableBalloon(kind: .speech, text: "Hi",
+                                            frame: CGRect(x: 0.1, y: grown.minY - 0.1, width: 0.5, height: 0.2),
+                                            tail: CGPoint(x: 0.3, y: 0.01))
+        XCTAssertNil(ComicPageRenderer.drawnTails([b, overlapping], panelSize: tailPanel)[0])
+        let atTop = RenderableBalloon(kind: .speech, text: longText,
+                                      frame: CGRect(x: 0.1, y: 0, width: 0.5, height: 0.1),
+                                      tail: CGPoint(x: 0.3, y: -0.05))
+        XCTAssertNil(ComicPageRenderer.drawnTails([atTop], panelSize: tailPanel)[0])
     }
 
     func testShortTextKeepsMaxFont() {

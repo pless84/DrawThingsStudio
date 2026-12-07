@@ -371,6 +371,53 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertTrue(stored(c).contains(inside))
     }
 
+    /// A tail with no room (a grown balloon at the panel bottom) moves with the balloon when it is
+    /// dragged away, so it reappears just below it instead of at its old point.
+    func testDroppedTailMovesWithTheBalloon() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0], dialogue: [], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let page = try XCTUnwrap(placement.page)
+        let panel = vm.slotRects(for: page)[placement.slotIndex].size
+        func drawnFrame(_ b: ComicBalloon) -> CGRect {
+            ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: panel)
+        }
+
+        let b = vm.addBalloon(to: placement)
+        vm.updateBalloon(b, frame: CGRect(x: 0.1, y: 0.85, width: 0.5, height: 0.1),
+                         tail: CGPoint(x: 0.35, y: 0.97), text: String(repeating: "word ", count: 80))
+        let n = drawnFrame(b)
+        XCTAssertEqual(n.maxY, 1, accuracy: 1e-9, "precondition: the grown balloon is clamped at the bottom")
+        XCTAssertNil(vm.drawnTail(for: b), "precondition: no room for the tail")
+
+        vm.beginBalloonGesture(b)                       // moves start from the drawn frame, as in the editor
+        for dy in [-0.01, -0.1, -0.25] {
+            vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: dy), tail: nil, text: nil)
+        }
+        vm.endBalloonGesture()
+        let tail = try XCTUnwrap(vm.drawnTail(for: b), "the tail is back once there is room")
+        XCTAssertEqual(tail.x, 0.35, accuracy: 1e-9)
+        XCTAssertEqual(tail.y, drawnFrame(b).maxY + 0.03, accuracy: 1e-6, "just below the moved balloon")
+    }
+
+    /// A drag's start is reused only by the same drag (same owner and start location), so one left
+    /// over from a cancelled drag is replaced.
+    func testDragStartIsTiedToItsDrag() {
+        let a = UUID(), b = UUID()
+        let first = ComicDragStart<Int>.resolve(nil, owner: a, location: CGPoint(x: 1, y: 2)) { 1 }
+        XCTAssertTrue(first.isNew)
+        let same = ComicDragStart.resolve(first.drag, owner: a, location: CGPoint(x: 1, y: 2)) { 2 }
+        XCTAssertFalse(same.isNew)
+        XCTAssertEqual(same.drag.value, 1)
+        let moved = ComicDragStart.resolve(first.drag, owner: a, location: CGPoint(x: 5, y: 2)) { 3 }
+        XCTAssertTrue(moved.isNew)
+        XCTAssertEqual(moved.drag.value, 3)
+        let other = ComicDragStart.resolve(first.drag, owner: b, location: CGPoint(x: 1, y: 2)) { 4 }
+        XCTAssertTrue(other.isNew)
+        XCTAssertEqual(other.drag.value, 4)
+    }
+
     func testDecodeImageFallsBackToDataWhenFileIsMissingOrUnreadable() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-decode-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

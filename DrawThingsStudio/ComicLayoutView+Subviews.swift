@@ -69,17 +69,34 @@ final class ComicScrollZoomMonitor {
 
 // MARK: - Page editor
 
+/// The start state of an editor drag, tied to the drag it came from by its owner (the balloon or
+/// placement dragged) and the drag's start location. SwiftUI doesn't call `onEnded` when a gesture
+/// is cancelled (the view is rebuilt, the page changes, the window loses focus), so a start left
+/// over from a cancelled drag is recognised here and replaced instead of reused.
+nonisolated struct ComicDragStart<Value> {
+    let owner: UUID
+    let location: CGPoint
+    let value: Value
+
+    /// `current` if it belongs to this drag, else a new start holding `start()` (`isNew` true).
+    static func resolve(_ current: ComicDragStart?, owner: UUID, location: CGPoint,
+                        start: () -> Value) -> (drag: ComicDragStart, isNew: Bool) {
+        if let current, current.owner == owner, current.location == location { return (current, false) }
+        return (ComicDragStart(owner: owner, location: location, value: start()), true)
+    }
+}
+
 struct ComicPageEditorView: View {
     @ObservedObject var vm: ComicLayoutViewModel
     let page: ComicPage
 
     @State private var editingBalloon: ComicBalloon?
     @State private var editText = ""
-    @State private var moveStart: CGRect?
-    @State private var resizeStart: CGRect?
-    @State private var tailStart: CGPoint?
-    @State private var panStart: CGPoint?
-    @State private var zoomStart: Double?
+    @State private var moveStart: ComicDragStart<CGRect>?
+    @State private var resizeStart: ComicDragStart<CGRect>?
+    @State private var tailStart: ComicDragStart<CGPoint>?
+    @State private var panStart: ComicDragStart<CGPoint>?
+    @State private var zoomStart: ComicDragStart<Double>?
     @State private var dropTargetSlot: Int?
     @State private var scrollZoom = ComicScrollZoomMonitor()
 
@@ -166,12 +183,13 @@ struct ComicPageEditorView: View {
             DragGesture(minimumDistance: 3)
                 .onChanged { value in
                     guard let placement else { return }
-                    if panStart == nil {
-                        panStart = CGPoint(x: placement.cropOffsetX, y: placement.cropOffsetY)
-                        vm.selectPlacement(placement)
+                    let (pan, isNew) = ComicDragStart.resolve(panStart, owner: placement.id,
+                                                              location: value.startLocation) {
+                        CGPoint(x: placement.cropOffsetX, y: placement.cropOffsetY)
                     }
+                    if isNew { panStart = pan; vm.selectPlacement(placement) }
                     let delta = CGSize(width: value.translation.width / s, height: value.translation.height / s)
-                    vm.updateCrop(placement, offset: vm.pannedOffset(placement, from: panStart ?? .zero,
+                    vm.updateCrop(placement, offset: vm.pannedOffset(placement, from: pan.value,
                                                                      delta: delta, slot: rect))
                 }
                 .onEnded { _ in panStart = nil }
@@ -180,8 +198,10 @@ struct ComicPageEditorView: View {
             MagnifyGesture()
                 .onChanged { value in
                     guard let placement else { return }
-                    if zoomStart == nil { zoomStart = placement.cropZoom }
-                    vm.updateCrop(placement, zoom: (zoomStart ?? 1) * value.magnification)
+                    let (zoom, isNew) = ComicDragStart.resolve(zoomStart, owner: placement.id,
+                                                               location: value.startLocation) { placement.cropZoom }
+                    if isNew { zoomStart = zoom }
+                    vm.updateCrop(placement, zoom: zoom.value * value.magnification)
                 }
                 .onEnded { _ in zoomStart = nil }
         )
@@ -244,10 +264,10 @@ struct ComicPageEditorView: View {
                 .gesture(
                     DragGesture(minimumDistance: 2)
                         .onChanged { value in
-                            if moveStart == nil {
-                                moveStart = n; select(b, placement: placement); vm.beginBalloonGesture(b)
-                            }
-                            guard let start = moveStart else { return }
+                            let (drag, isNew) = ComicDragStart.resolve(moveStart, owner: b.id,
+                                                                       location: value.startLocation) { n }
+                            if isNew { moveStart = drag; select(b, placement: placement); vm.beginBalloonGesture(b) }
+                            let start = drag.value
                             let dx = value.translation.width / (slot.width * s)
                             let dy = value.translation.height / (slot.height * s)
                             let frame = CGRect(x: min(max(start.minX + dx, 0), 1 - start.width),
@@ -266,8 +286,10 @@ struct ComicPageEditorView: View {
                     .gesture(
                         DragGesture(minimumDistance: 1)
                             .onChanged { value in
-                                if resizeStart == nil { resizeStart = n; vm.beginBalloonGesture(b) }
-                                guard let start = resizeStart else { return }
+                                let (drag, isNew) = ComicDragStart.resolve(resizeStart, owner: b.id,
+                                                                           location: value.startLocation) { n }
+                                if isNew { resizeStart = drag; vm.beginBalloonGesture(b) }
+                                let start = drag.value
                                 let w = start.width + value.translation.width / (slot.width * s)
                                 let h = start.height + value.translation.height / (slot.height * s)
                                 let frame = CGRect(x: start.minX, y: start.minY,
@@ -285,8 +307,10 @@ struct ComicPageEditorView: View {
                         .gesture(
                             DragGesture(minimumDistance: 1)
                                 .onChanged { value in
-                                    if tailStart == nil { tailStart = tail; vm.beginBalloonGesture(b) }
-                                    guard let start = tailStart else { return }
+                                    let (drag, isNew) = ComicDragStart.resolve(tailStart, owner: b.id,
+                                                                               location: value.startLocation) { tail }
+                                    if isNew { tailStart = drag; vm.beginBalloonGesture(b) }
+                                    let start = drag.value
                                     let p = CGPoint(
                                         x: min(max(start.x + value.translation.width / (slot.width * s), 0), 1),
                                         y: min(max(start.y + value.translation.height / (slot.height * s), 0), 1))
