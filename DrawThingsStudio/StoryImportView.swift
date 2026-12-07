@@ -528,8 +528,9 @@ struct StoryImportSheet: View {
             let failedParts = draftBinding.wrappedValue.failedCastParts
             if failedParts > 0 {
                 Label("\(failedParts) part\(failedParts == 1 ? "" : "s") of the story could not be scanned for "
-                      + "characters and locations, so some may be missing. Add them in Story Studio after "
-                      + "creating the project, or click Back and run the import again.",
+                      + "characters and locations, so some may be missing. Click Back and run the import again "
+                      + "to pick them up. A character added later in Story Studio has to be set as speaker and "
+                      + "added to its scenes by hand.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundColor(.orange)
                     .accessibilityIdentifier("storyImport.failedCastParts")
