@@ -88,27 +88,54 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(fitted.width, 0.5, accuracy: 1e-9)
     }
 
-    /// A tail that ends inside the balloon only because the renderer grew it for the text moves
-    /// below the grown balloon; a tail the user put inside the balloon still hides it.
-    func testTailInsideGrownBalloonMovesBelowIt() throws {
-        let text = String(repeating: "word ", count: 80)
-        let panel = CGSize(width: 200, height: 200)
-        let short = RenderableBalloon(kind: .speech, text: text,
-                                      frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
-                                      tail: CGPoint(x: 0.3, y: 0.25))
-        let grown = ComicPageRenderer.layoutFrame(short, panelSize: panel)
-        XCTAssertTrue(grown.contains(short.tail), "precondition: the grown frame swallows the tail")
-        let tail = try XCTUnwrap(ComicPageRenderer.drawnTail(short, layout: grown))
+    private let longText = String(repeating: "word ", count: 80)
+    private let tailPanel = CGSize(width: 200, height: 200)
+
+    /// An auto-layout balloon that the renderer grows over its own tail: the tail moves below it.
+    private func grownAutoBalloon(autoTail: Bool = true) -> RenderableBalloon {
+        RenderableBalloon(kind: .speech, text: longText, frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
+                          tail: CGPoint(x: 0.3, y: 0.25), autoTail: autoTail)
+    }
+
+    func testAutoTailInsideGrownBalloonMovesBelowIt() throws {
+        let b = grownAutoBalloon()
+        let grown = ComicPageRenderer.layoutFrame(b, panelSize: tailPanel)
+        XCTAssertTrue(grown.contains(b.tail), "precondition: the grown frame swallows the tail")
+        let tail = try XCTUnwrap(ComicPageRenderer.drawnTails([b], panelSize: tailPanel)[0])
         XCTAssertEqual(tail.x, 0.3, accuracy: 1e-9)
         XCTAssertEqual(tail.y, grown.maxY + 0.03, accuracy: 1e-9)
 
-        let hidden = RenderableBalloon(kind: .speech, text: text,
-                                       frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
-                                       tail: CGPoint(x: 0.3, y: 0.15))
-        XCTAssertNil(ComicPageRenderer.drawnTail(hidden, layout: ComicPageRenderer.layoutFrame(hidden, panelSize: panel)))
+        // A tail placed inside the balloon's own frame hides it, auto or not.
+        let hidden = RenderableBalloon(kind: .speech, text: longText, frame: b.frame,
+                                       tail: CGPoint(x: 0.3, y: 0.15), autoTail: true)
+        XCTAssertNil(ComicPageRenderer.drawnTails([hidden], panelSize: tailPanel)[0])
 
-        let outside = RenderableBalloon(kind: .speech, text: "Hi", frame: short.frame, tail: CGPoint(x: 0.3, y: 0.6))
-        XCTAssertEqual(ComicPageRenderer.drawnTail(outside, layout: outside.frame), outside.tail)
+        let outside = RenderableBalloon(kind: .speech, text: "Hi", frame: b.frame, tail: CGPoint(x: 0.3, y: 0.6))
+        XCTAssertEqual(ComicPageRenderer.drawnTails([outside], panelSize: tailPanel)[0], outside.tail)
+    }
+
+    /// A user's tail inside the drawn balloon is hidden, as the user sees it: never moved.
+    func testUserTailInsideGrownBalloonIsHidden() {
+        XCTAssertNil(ComicPageRenderer.drawnTails([grownAutoBalloon(autoTail: false)], panelSize: tailPanel)[0])
+    }
+
+    /// A moved tail never ends under a balloon drawn later: it stops halfway to it, or is dropped.
+    func testMovedTailStopsShortOfALaterBalloon() throws {
+        let b = grownAutoBalloon()
+        let grown = ComicPageRenderer.layoutFrame(b, panelSize: tailPanel)
+        func later(atY y: CGFloat) -> RenderableBalloon {
+            RenderableBalloon(kind: .speech, text: "Hi", frame: CGRect(x: 0.1, y: y, width: 0.5, height: 0.05),
+                              tail: CGPoint(x: 0.3, y: 0.99))
+        }
+        let near = later(atY: grown.maxY + 0.02)
+        let tail = try XCTUnwrap(ComicPageRenderer.drawnTails([b, near], panelSize: tailPanel)[0])
+        XCTAssertEqual(tail.y, grown.maxY + 0.01, accuracy: 1e-9)
+        XCTAssertFalse(near.frame.contains(tail))
+
+        XCTAssertNil(ComicPageRenderer.drawnTails([b, later(atY: grown.maxY + 0.005)], panelSize: tailPanel)[0])
+        // A balloon drawn earlier is underneath the tail and doesn't limit it.
+        let underneath = try XCTUnwrap(ComicPageRenderer.drawnTails([near, b], panelSize: tailPanel)[1])
+        XCTAssertEqual(underneath.y, grown.maxY + 0.03, accuracy: 1e-9)
     }
 
     func testShortTextKeepsMaxFont() {

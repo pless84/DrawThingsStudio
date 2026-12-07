@@ -167,15 +167,16 @@ enum ComicAutoLayout {
             out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: visible % 2 == 0 ? 0.05 : 0.95 - width))
             visible += 1
         }
-        keepTailsClear(&out)
+        keepTailsClear(&out, rtl: rtl)
         return out
     }
 
     /// A tail points straight down from its balloon. In a widened stack, neighbours overlap side
     /// to side, so that tail would run into the next balloon and be covered by it. Such a tail is
-    /// aimed into the strip beside the next balloon (at least 0.1 wide), or else ends in the gap
-    /// between the two. Captions have no tail and are left alone.
-    private static func keepTailsClear(_ slots: inout [PlannedBalloon?]) {
+    /// aimed into the strip beside the next balloon (at least 0.1 wide). With no such strip (full
+    /// width), it points sideways into the panel margin at the balloon's bottom edge, alternating
+    /// sides in reading order. Captions have no tail and are left alone.
+    private static func keepTailsClear(_ slots: inout [PlannedBalloon?], rtl: Bool) {
         let visible = slots.indices.filter { slots[$0] != nil }
         for (k, i) in visible.enumerated() where k + 1 < visible.count {
             guard var b = slots[i], b.kind != .caption, let next = slots[visible[k + 1]]?.frame,
@@ -186,7 +187,9 @@ enum ComicAutoLayout {
             if strip.1 - strip.0 >= 0.1 {
                 b.tail.x = (strip.0 + strip.1) / 2
             } else {
-                b.tail.y = b.frame.maxY + (next.minY - b.frame.maxY) * 0.8
+                let roomLeft = b.frame.minX, roomRight = 1 - b.frame.maxX
+                let left = abs(roomLeft - roomRight) < 1e-9 ? (k.isMultiple(of: 2) != rtl) : roomLeft > roomRight
+                b.tail = CGPoint(x: left ? roomLeft * 0.2 : 1 - roomRight * 0.2, y: b.frame.maxY)
             }
             slots[i] = b
         }

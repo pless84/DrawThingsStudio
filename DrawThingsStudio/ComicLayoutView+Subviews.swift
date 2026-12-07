@@ -224,7 +224,8 @@ struct ComicPageEditorView: View {
         let n = ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: slot.size)
         let f = slot.denormalize(n).scaled(s)
         let selected = vm.selectedBalloon?.id == b.id
-        let tail = CGPoint(x: min(max(b.tailX, 0), 1), y: min(max(b.tailY, 0), 1))
+        // The handle sits on the tail as drawn; a hidden tail keeps its handle at the stored point.
+        let tail = vm.drawnTail(for: b) ?? CGPoint(x: min(max(b.tailX, 0), 1), y: min(max(b.tailY, 0), 1))
         let tailPoint = CGPoint(x: (slot.minX + tail.x * slot.width) * s, y: (slot.minY + tail.y * slot.height) * s)
 
         return ZStack(alignment: .topLeading) {

@@ -149,9 +149,16 @@ final class ComicAutoLayoutTests: XCTestCase {
             XCTAssertGreaterThan(b[i].frame.minY, b[i - 1].frame.maxY - 1e-9)
         }
         XCTAssertEqual(b[1].frame.height / b[0].frame.height, 1.5, accuracy: 1e-9)
-        // 0.9 wide leaves no strip beside the next balloon: tails end in the gap instead.
+        // 0.9 wide leaves no strip beside the next balloon: tails point sideways into the panel
+        // margin at the balloon's bottom edge, alternating sides.
         assertTailsClearOfNextBalloon(b)
-        XCTAssertLessThan(b[1].tail.y, b[2].frame.minY)
+        for i in 1..<8 {
+            XCTAssertEqual(b[i].tail.x, i.isMultiple(of: 2) ? 0.01 : 0.99, accuracy: 1e-9, "balloon \(i)")
+            XCTAssertEqual(b[i].tail.y, b[i].frame.maxY, accuracy: 1e-9)
+        }
+        XCTAssertEqual(b[8].tail.x, b[8].frame.midX, accuracy: 1e-9, "last tail points straight down")
+        let rtl = ComicAutoLayout.planBalloons(narration: String(repeating: "n", count: 120), dialogue: lines, rtl: true)
+        XCTAssertEqual(rtl[1].tail.x, 0.01, accuracy: 1e-9, "sides mirror for right-to-left")
         XCTAssertEqual(b[8].frame.maxY, 0.97, accuracy: 1e-9, "the shrunk stack fills the panel")
     }
 

@@ -227,6 +227,45 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(ordered, ["Mine", "General Kenobi"])
     }
 
+    /// An auto balloon whose tail the renderer moved below the grown balloon keeps that tail where
+    /// it is drawn once the user edits the balloon (move, resize, text or kind), and the editor's
+    /// handle sits on the drawn tail.
+    func testFirstUserEditKeepsTheDrawnTail() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let auto = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        XCTAssertEqual(auto.count, 2)
+        for b in auto {
+            XCTAssertFalse(b.userEdited)
+            b.text = String(repeating: "word ", count: 80)
+            b.height = 0.05
+            b.tailX = b.x + b.width / 2
+            b.tailY = b.y + 0.08            // just below the stored frame, inside the grown one
+        }
+
+        let moved = auto[0]
+        let drawn = try XCTUnwrap(vm.drawnTail(for: moved))
+        XCTAssertGreaterThan(drawn.y, moved.tailY, "precondition: the renderer moved the tail")
+        vm.updateBalloon(moved, frame: CGRect(x: moved.x + 0.01, y: moved.y, width: moved.width, height: 0.3),
+                         tail: nil, text: nil)
+        XCTAssertTrue(moved.userEdited)
+        XCTAssertEqual(moved.tailX, Double(drawn.x), accuracy: 1e-9)
+        XCTAssertEqual(moved.tailY, Double(drawn.y), accuracy: 1e-9)
+        XCTAssertNotNil(vm.drawnTail(for: moved), "the tail is still drawn after the move")
+
+        let rekinded = auto[1]
+        let drawn2 = try XCTUnwrap(vm.drawnTail(for: rekinded))
+        vm.setBalloonKind(rekinded, kind: .shout)
+        XCTAssertEqual(rekinded.tailY, Double(drawn2.y), accuracy: 1e-9)
+        XCTAssertNotNil(vm.drawnTail(for: rekinded))
+
+        // An explicit tail from the user wins over the drawn one.
+        vm.updateBalloon(moved, frame: nil, tail: CGPoint(x: 0.9, y: 0.95), text: nil)
+        XCTAssertEqual(moved.tailX, 0.9, accuracy: 1e-9)
+    }
+
     func testDecodeImageFallsBackToDataWhenFileIsMissingOrUnreadable() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("comic-decode-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

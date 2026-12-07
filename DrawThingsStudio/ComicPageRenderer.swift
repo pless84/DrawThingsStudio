@@ -29,11 +29,14 @@ nonisolated struct RenderablePanel: Sendable {
 }
 
 /// A balloon. `frame` and `tail` are normalized 0…1 within the panel, top-left origin.
+/// `autoTail`: the tail was placed by auto-layout (the balloon is not user-edited), so the renderer
+/// may move it when it grows the balloon over it; a user's tail is drawn where the user put it.
 nonisolated struct RenderableBalloon: Sendable {
     let kind: BalloonKind
     let text: String
     let frame: CGRect
     let tail: CGPoint
+    var autoTail = false
 }
 
 nonisolated struct RenderablePage: Sendable {
@@ -103,8 +106,9 @@ nonisolated enum ComicPageRenderer {
             ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
             ctx.setLineWidth(panelBorderWidth)
             ctx.stroke(panel.slot)
-            for balloon in panel.balloons {
-                drawBalloon(balloon, slot: panel.slot, in: ctx)
+            let tails = drawnTails(panel.balloons, panelSize: panel.slot.size)
+            for (balloon, tail) in zip(panel.balloons, tails) {
+                drawBalloon(balloon, tail: tail, slot: panel.slot, in: ctx)
             }
         }
     }
@@ -208,22 +212,34 @@ nonisolated enum ComicPageRenderer {
         return f
     }
 
-    /// Normalized tail tip as drawn, or nil for no tail. A tail placed inside the balloon's own
-    /// frame hides it. A tail that ends inside only because the renderer grew the frame (`layout`)
-    /// for its text is moved to just below the grown frame, so the balloon keeps its tail.
-    static func drawnTail(_ b: RenderableBalloon, layout n: CGRect) -> CGPoint? {
-        var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
-        guard n.contains(tail) else { return tail }
-        guard !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
-        tail.y = min(n.maxY + 0.03, 1)
-        return tail
+    /// Normalized tail tips as drawn for a panel's balloons (in draw order), nil for no tail.
+    ///
+    /// A tail inside its balloon's drawn frame (`layoutFrame`) is hidden, except an auto-layout
+    /// tail (`autoTail`) that the planner put below the balloon and that ends inside only because
+    /// the renderer grew the balloon for its text: that one moves to just below the grown balloon.
+    /// If a balloon drawn later (on top) would cover the moved tip, the tip stops halfway to that
+    /// balloon, or the tail is dropped when there is no room.
+    static func drawnTails(_ balloons: [RenderableBalloon], panelSize: CGSize) -> [CGPoint?] {
+        let layouts = balloons.map { layoutFrame($0, panelSize: panelSize) }
+        return balloons.indices.map { i -> CGPoint? in
+            let b = balloons[i], n = layouts[i]
+            var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
+            guard n.contains(tail) else { return tail }
+            guard b.autoTail, !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
+            tail.y = min(n.maxY + 0.03, 1)
+            for later in layouts[(i + 1)...] where later.minX <= tail.x && tail.x <= later.maxX
+                && later.maxY > n.maxY && later.minY < tail.y {
+                guard later.minY > n.maxY + 0.01 else { return nil }
+                tail.y = (n.maxY + later.minY) / 2
+            }
+            return tail
+        }
     }
 
-    private static func drawBalloon(_ b: RenderableBalloon, slot: CGRect, in ctx: CGContext) {
+    private static func drawBalloon(_ b: RenderableBalloon, tail: CGPoint?, slot: CGRect, in ctx: CGContext) {
         let n = layoutFrame(b, panelSize: slot.size)
         let frame = CGRect(x: slot.minX + n.minX * slot.width, y: slot.minY + n.minY * slot.height,
                            width: n.width * slot.width, height: n.height * slot.height)
-        let tail = drawnTail(b, layout: n)
         let drawTail = tail != nil
         let tailPoint = CGPoint(x: slot.minX + (tail?.x ?? 0) * slot.width, y: slot.minY + (tail?.y ?? 0) * slot.height)
 
