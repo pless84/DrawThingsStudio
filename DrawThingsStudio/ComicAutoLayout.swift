@@ -20,7 +20,7 @@ struct PlannedBalloon: Equatable {
     let speakerName: String?
     /// Normalized within the panel, top-left origin.
     let frame: CGRect
-    let tail: CGPoint
+    var tail: CGPoint
 }
 
 enum ComicAutoLayout {
@@ -167,6 +167,28 @@ enum ComicAutoLayout {
             out.append(make(kind: line.kind, text: line.text, speaker: speaker, x: visible % 2 == 0 ? 0.05 : 0.95 - width))
             visible += 1
         }
+        keepTailsClear(&out)
         return out
+    }
+
+    /// A tail points straight down from its balloon. In a widened stack, neighbours overlap side
+    /// to side, so that tail would run into the next balloon and be covered by it. Such a tail is
+    /// aimed into the strip beside the next balloon (at least 0.1 wide), or else ends in the gap
+    /// between the two. Captions have no tail and are left alone.
+    private static func keepTailsClear(_ slots: inout [PlannedBalloon?]) {
+        let visible = slots.indices.filter { slots[$0] != nil }
+        for (k, i) in visible.enumerated() where k + 1 < visible.count {
+            guard var b = slots[i], b.kind != .caption, let next = slots[visible[k + 1]]?.frame,
+                  (next.minX...next.maxX).contains(b.tail.x), b.tail.y > next.minY else { continue }
+            let left = (b.frame.minX, min(b.frame.maxX, next.minX))
+            let right = (max(b.frame.minX, next.maxX), b.frame.maxX)
+            let strip = left.1 - left.0 >= right.1 - right.0 ? left : right
+            if strip.1 - strip.0 >= 0.1 {
+                b.tail.x = (strip.0 + strip.1) / 2
+            } else {
+                b.tail.y = b.frame.maxY + (next.minY - b.frame.maxY) * 0.8
+            }
+            slots[i] = b
+        }
     }
 }

@@ -88,6 +88,29 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(fitted.width, 0.5, accuracy: 1e-9)
     }
 
+    /// A tail that ends inside the balloon only because the renderer grew it for the text moves
+    /// below the grown balloon; a tail the user put inside the balloon still hides it.
+    func testTailInsideGrownBalloonMovesBelowIt() throws {
+        let text = String(repeating: "word ", count: 80)
+        let panel = CGSize(width: 200, height: 200)
+        let short = RenderableBalloon(kind: .speech, text: text,
+                                      frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
+                                      tail: CGPoint(x: 0.3, y: 0.25))
+        let grown = ComicPageRenderer.layoutFrame(short, panelSize: panel)
+        XCTAssertTrue(grown.contains(short.tail), "precondition: the grown frame swallows the tail")
+        let tail = try XCTUnwrap(ComicPageRenderer.drawnTail(short, layout: grown))
+        XCTAssertEqual(tail.x, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(tail.y, grown.maxY + 0.03, accuracy: 1e-9)
+
+        let hidden = RenderableBalloon(kind: .speech, text: text,
+                                       frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
+                                       tail: CGPoint(x: 0.3, y: 0.15))
+        XCTAssertNil(ComicPageRenderer.drawnTail(hidden, layout: ComicPageRenderer.layoutFrame(hidden, panelSize: panel)))
+
+        let outside = RenderableBalloon(kind: .speech, text: "Hi", frame: short.frame, tail: CGPoint(x: 0.3, y: 0.6))
+        XCTAssertEqual(ComicPageRenderer.drawnTail(outside, layout: outside.frame), outside.tail)
+    }
+
     func testShortTextKeepsMaxFont() {
         XCTAssertEqual(ComicPageRenderer.fittedFontSize(text: "Hi!", in: CGSize(width: 100, height: 40)), 14)
         let balloon = RenderableBalloon(kind: .speech, text: "Hi!",

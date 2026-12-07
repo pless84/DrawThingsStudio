@@ -208,13 +208,24 @@ nonisolated enum ComicPageRenderer {
         return f
     }
 
+    /// Normalized tail tip as drawn, or nil for no tail. A tail placed inside the balloon's own
+    /// frame hides it. A tail that ends inside only because the renderer grew the frame (`layout`)
+    /// for its text is moved to just below the grown frame, so the balloon keeps its tail.
+    static func drawnTail(_ b: RenderableBalloon, layout n: CGRect) -> CGPoint? {
+        var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
+        guard n.contains(tail) else { return tail }
+        guard !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
+        tail.y = min(n.maxY + 0.03, 1)
+        return tail
+    }
+
     private static func drawBalloon(_ b: RenderableBalloon, slot: CGRect, in ctx: CGContext) {
         let n = layoutFrame(b, panelSize: slot.size)
         let frame = CGRect(x: slot.minX + n.minX * slot.width, y: slot.minY + n.minY * slot.height,
                            width: n.width * slot.width, height: n.height * slot.height)
-        let tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
-        let tailPoint = CGPoint(x: slot.minX + tail.x * slot.width, y: slot.minY + tail.y * slot.height)
-        let drawTail = !n.contains(tail)
+        let tail = drawnTail(b, layout: n)
+        let drawTail = tail != nil
+        let tailPoint = CGPoint(x: slot.minX + (tail?.x ?? 0) * slot.width, y: slot.minY + (tail?.y ?? 0) * slot.height)
 
         let path: CGPath
         switch b.kind {

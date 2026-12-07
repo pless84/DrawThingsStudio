@@ -71,7 +71,7 @@ nonisolated enum ComicExporter {
     /// limits; tests pass smaller ones).
     static func cbzData(pages: [RenderablePage], metadata: ComicExportMetadata, dpi: Int,
                         maxArchiveSize: Int = Int(UInt32.max),
-                        maxEntries: Int = Int(UInt16.max) - 1) throws -> Data {
+                        maxEntries: Int = ZipWriter.defaultMaxEntries) throws -> Data {
         do {
             return try buildCBZ(pages: pages, metadata: metadata, dpi: dpi,
                                 zip: ZipWriter(maxArchiveSize: maxArchiveSize, maxEntries: maxEntries))

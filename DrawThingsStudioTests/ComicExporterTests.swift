@@ -218,14 +218,10 @@ final class ComicExporterTests: XCTestCase {
         }
     }
 
-    func testZipDefaultEntryLimitAvoidsZip64Marker() throws {
-        var z = ZipWriter()
-        for i in 0..<65_534 { try z.addFile(name: "\(i)", data: Data()) }
-        XCTAssertThrowsError(try z.addFile(name: "x", data: Data())) {
-            XCTAssertEqual($0 as? ZipWriter.Error, .tooManyEntries)
-        }
-        let d = try z.finalize()
-        XCTAssertEqual(u16(d, eocdOffsets(d)[0] + 10), 65_534)
+    /// The limit itself is tested with a small maxEntries (testZipTooManyEntriesThrows); this pins
+    /// the default below 0xFFFF, the entry count that marks a ZIP64 archive.
+    func testZipDefaultEntryLimitAvoidsZip64Marker() {
+        XCTAssertEqual(ZipWriter.defaultMaxEntries, 65_534)
     }
 
     func testPDFPageCount() throws {

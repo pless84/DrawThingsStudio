@@ -149,6 +149,9 @@ final class ComicAutoLayoutTests: XCTestCase {
             XCTAssertGreaterThan(b[i].frame.minY, b[i - 1].frame.maxY - 1e-9)
         }
         XCTAssertEqual(b[1].frame.height / b[0].frame.height, 1.5, accuracy: 1e-9)
+        // 0.9 wide leaves no strip beside the next balloon: tails end in the gap instead.
+        assertTailsClearOfNextBalloon(b)
+        XCTAssertLessThan(b[1].tail.y, b[2].frame.minY)
         XCTAssertEqual(b[8].frame.maxY, 0.97, accuracy: 1e-9, "the shrunk stack fills the panel")
     }
 
@@ -166,6 +169,25 @@ final class ComicAutoLayoutTests: XCTestCase {
         let rtl = ComicAutoLayout.planBalloons(narration: nil, dialogue: lines, rtl: true)
         XCTAssertEqual(rtl[0].frame.maxX, 0.95, accuracy: 1e-9)
         XCTAssertEqual(rtl[1].frame.minX, 0.05, accuracy: 1e-9)
+
+        // Tails run beside the next balloon (0.7 wide neighbours overlap), not into it.
+        for plan in [b, rtl] {
+            assertTailsClearOfNextBalloon(plan)
+            XCTAssertEqual(plan[2].tail.x, plan[2].frame.midX, accuracy: 1e-9, "last tail points straight down")
+            XCTAssertGreaterThan(plan[0].tail.y, plan[0].frame.maxY + 0.1, "tail keeps its length")
+        }
+        XCTAssertEqual(b[0].tail.x, 0.15, accuracy: 1e-9)    // strip 0.05–0.25 left of balloon 2
+        XCTAssertEqual(b[1].tail.x, 0.85, accuracy: 1e-9)    // strip 0.75–0.95 right of balloon 3
+        XCTAssertEqual(rtl[0].tail.x, 0.85, accuracy: 1e-9)
+    }
+
+    /// Every balloon's tail tip stays outside the next balloon, so that balloon can't cover it.
+    private func assertTailsClearOfNextBalloon(_ plan: [PlannedBalloon], file: StaticString = #filePath,
+                                               line: UInt = #line) {
+        for i in plan.indices.dropLast() where plan[i].kind != .caption {
+            XCTAssertFalse(plan[i + 1].frame.contains(plan[i].tail), "balloon \(i)", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(plan[i].tail.y, plan[i].frame.maxY, "balloon \(i)", file: file, line: line)
+        }
     }
 
     func testCaptionTextIsTrimmedNarration() {

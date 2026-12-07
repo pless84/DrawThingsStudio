@@ -31,9 +31,11 @@ nonisolated struct ZipWriter {
     private let maxArchiveSize: Int
     private let maxEntries: Int
 
-    /// The limits default to what a ZIP without ZIP64 can hold (65,534 entries: a count of 0xFFFF
-    /// marks a ZIP64 archive); tests pass smaller ones.
-    init(maxArchiveSize: Int = Int(UInt32.max), maxEntries: Int = Int(UInt16.max) - 1) {
+    /// Most entries a ZIP without ZIP64 can hold: an entry count of 0xFFFF marks a ZIP64 archive.
+    static let defaultMaxEntries = Int(UInt16.max) - 1
+
+    /// The limits default to what a ZIP without ZIP64 can hold; tests pass smaller ones.
+    init(maxArchiveSize: Int = Int(UInt32.max), maxEntries: Int = ZipWriter.defaultMaxEntries) {
         self.maxArchiveSize = maxArchiveSize
         self.maxEntries = maxEntries
     }
