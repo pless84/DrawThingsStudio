@@ -460,6 +460,31 @@ nonisolated enum ComicPageRenderer {
     private static let cloudCache = CloudCache()
 
     private static func makeCloudGeometry(frame: CGRect) -> CloudGeometry? {
+        guard let (r, points, lengths) = cloudBody(frame: frame) else { return nil }
+        let first = bumpCount(lengths.last ?? 0, r)
+        let last = max(first, min(cloudBumpLimit, Int((CGFloat(first) * 1.5).rounded(.up))))
+        let body = CGMutablePath()
+        body.addLines(between: Array(points.dropLast()))
+        body.closeSubpath()
+        let text = textRect(for: .thought, in: frame)
+        for count in first...last {
+            let centres = bumpCentres(points: points, lengths: lengths, count: count)
+            if letteringIsCovered(text, body: body, bumps: centres, r: r, centre: CGPoint(x: frame.midX, y: frame.midY)) {
+                return (r, points, lengths, count)
+            }
+        }
+        return nil
+    }
+
+    /// The bump count a cloud in `frame` starts from, before the lettering check adds any; nil for
+    /// a frame with no cloud body. For tests: the thin strips' headroom is under this count.
+    static func cloudStartingBumpCount(frame: CGRect) -> Int? {
+        cloudBody(frame: frame).map { bumpCount($0.lengths.last ?? 0, $0.r) }
+    }
+
+    /// The cloud's bump radius and its body's edge (see `cloudGeometry`), before the bumps are
+    /// counted; nil for a frame too small or too thin for a cloud.
+    private static func cloudBody(frame: CGRect) -> (r: CGFloat, points: [CGPoint], lengths: [CGFloat])? {
         func edge(_ r: CGFloat) -> (points: [CGPoint], lengths: [CGFloat])? {
             let a = frame.width / 2 - r, b = frame.height / 2 - r
             guard a > 0, b > 0 else { return nil }
@@ -485,19 +510,7 @@ nonisolated enum ComicPageRenderer {
             else { return nil }
             e = wider
         }
-        let first = bumpCount(e.lengths.last ?? 0, r)
-        let last = max(first, min(cloudBumpLimit, Int((CGFloat(first) * 1.5).rounded(.up))))
-        let body = CGMutablePath()
-        body.addLines(between: Array(e.points.dropLast()))
-        body.closeSubpath()
-        let text = textRect(for: .thought, in: frame)
-        for count in first...last {
-            let centres = bumpCentres(points: e.points, lengths: e.lengths, count: count)
-            if letteringIsCovered(text, body: body, bumps: centres, r: r, centre: CGPoint(x: frame.midX, y: frame.midY)) {
-                return (r, e.points, e.lengths, count)
-            }
-        }
-        return nil
+        return (r, e.points, e.lengths)
     }
 
     /// `count` points spaced evenly by length along the closed polyline `points` (with `lengths`

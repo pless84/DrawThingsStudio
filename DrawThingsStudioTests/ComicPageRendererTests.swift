@@ -259,7 +259,7 @@ final class ComicPageRendererTests: XCTestCase {
     /// speech) is inside the cloud, its edges between the bumps as well as its corners, at every
     /// aspect. A thin strip keeps its scallops with bigger bumps; only a hairline or a tiny frame
     /// gets a plain ellipse.
-    func testCloudStaysInsideItsFrameAndHoldsItsText() {
+    func testCloudStaysInsideItsFrameAndHoldsItsText() throws {
         var shapes: [CGSize] = [CGSize(width: 150, height: 150), CGSize(width: 360, height: 48),
                                 CGSize(width: 60, height: 220), CGSize(width: 200, height: 120),
                                 CGSize(width: 40, height: 30), CGSize(width: 540, height: 72)]
@@ -301,10 +301,12 @@ final class ComicPageRendererTests: XCTestCase {
             XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
             XCTAssertGreaterThan(bumps[0].width / 2, size.height * 0.2, "\(size): bigger bumps")
             XCTAssertLessThanOrEqual(bumps[0].width / 2, size.height * ComicPageRenderer.cloudMaxBumpRadius + 1e-9, "\(size)")
-            do {   // headroom under the limit, at the cap too
-                XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit - ComicPageRenderer.cloudBumpHeadroom,
-                                         "\(size): room under the limit for the lettering check to add bumps")
-            }
+            // Headroom under the limit, at the cap too: the count starts low enough for the
+            // lettering check to add bumps (which it may; the drawn count only stays in the limit).
+            let start = try XCTUnwrap(ComicPageRenderer.cloudStartingBumpCount(frame: frame), "\(size)")
+            XCTAssertLessThanOrEqual(start, ComicPageRenderer.cloudBumpLimit - ComicPageRenderer.cloudBumpHeadroom,
+                                     "\(size): room under the limit for the lettering check to add bumps")
+            XCTAssertGreaterThanOrEqual(bumps.count, start, "\(size)")
             if size.width == 744 {
                 XCTAssertEqual(bumps[0].width / 2 / size.height, ComicPageRenderer.cloudMaxBumpRadius, accuracy: 0.002,
                                "precondition: \(size) at the radius cap")
