@@ -12,6 +12,11 @@ struct StoryStudioView: View {
     @ObservedObject var viewModel: StoryStudioViewModel
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
+    @State private var showingImportSheet = false
+    @State private var mode: StudioMode = .scenes
+    @State private var comicVM: ComicLayoutViewModel?
+
+    enum StudioMode { case scenes, comic }
 
     var body: some View {
         Group {
@@ -23,9 +28,28 @@ struct StoryStudioView: View {
         }
         .onAppear {
             viewModel.setModelContext(modelContext)
+            if comicVM == nil {
+                let comic = ComicLayoutViewModel(context: modelContext)
+                comicVM = comic
+                viewModel.onSceneChanged = { [weak comic] scene in comic?.sceneDidChange(scene) }
+                viewModel.onSceneWillBeDeleted = { [weak comic] scene in comic?.sceneWillBeDeleted(scene) }
+                viewModel.onChapterWillBeDeleted = { [weak comic] chapter in comic?.chapterWillBeDeleted(chapter) }
+                viewModel.onProjectWillBeDeleted = { [weak comic] project in comic?.projectWillBeDeleted(project) }
+            }
+            comicVM?.selectedProject = viewModel.selectedProject
+            comicVM?.chapter = viewModel.selectedChapter
+        }
+        .onChange(of: viewModel.selectedChapter?.id) { _, _ in
+            comicVM?.chapter = viewModel.selectedChapter
+        }
+        .onChange(of: viewModel.selectedProject?.id) { _, _ in
+            comicVM?.selectedProject = viewModel.selectedProject
         }
         .sheet(isPresented: $viewModel.showingNewProjectSheet) {
             NewProjectSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $showingImportSheet) {
+            StoryImportSheet { project in viewModel.selectProject(project) }
         }
         .sheet(isPresented: $viewModel.showingCharacterEditor) {
             if let character = viewModel.editingCharacter {
@@ -118,6 +142,12 @@ struct StoryStudioView: View {
                     }
                 }
             }
+
+            Button(action: { showingImportSheet = true }) {
+                Label("New Comic from Story…", systemImage: "text.book.closed")
+            }
+            .buttonStyle(NeumorphicButtonStyle())
+            .accessibilityIdentifier("storyStudio.newComicFromStory")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .neuBackground()
@@ -131,8 +161,12 @@ struct StoryStudioView: View {
             navigatorColumn(project: project)
                 .frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
 
-            // Column 2: Scene Editor
-            if let scene = viewModel.selectedScene {
+            if mode == .comic, let comicVM {
+                // Comic mode: page thumbnails | page editor | inspector
+                ComicLayoutView(vm: comicVM)
+                    .frame(minWidth: 760)
+            } else if let scene = viewModel.selectedScene {
+                // Column 2: Scene Editor
                 SceneEditorView(
                     scene: scene,
                     project: project,
@@ -144,9 +178,11 @@ struct StoryStudioView: View {
                     .frame(minWidth: 350, idealWidth: 450)
             }
 
-            // Column 3: Preview & Generation
-            previewColumn(project: project)
-                .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+            if mode == .scenes {
+                // Column 3: Preview & Generation
+                previewColumn(project: project)
+                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+            }
         }
     }
 
@@ -177,6 +213,14 @@ struct StoryStudioView: View {
                 .help("New project")
                 .accessibilityIdentifier("storyStudio_newProjectFromNav")
 
+                Button(action: { showingImportSheet = true }) {
+                    Image(systemName: "text.book.closed")
+                        .foregroundColor(.neuTextSecondary)
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .help("New comic from story…")
+                .accessibilityIdentifier("storyStudio.newComicFromStoryNav")
+
                 Button(action: {
                     viewModel.showingProjectSettings = true
                 }) {
@@ -201,6 +245,10 @@ struct StoryStudioView: View {
             }
             .padding(12)
 
+            modeSwitch
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+
             Divider()
 
             ScrollView {
@@ -222,6 +270,39 @@ struct StoryStudioView: View {
             }
         }
         .neuBackground()
+    }
+
+    /// "Scenes | Comic" segmented switch (buttons, so each segment has its own identifier).
+    private var modeSwitch: some View {
+        HStack(spacing: 0) {
+            modeButton("Scenes", icon: "film", target: .scenes, id: "storyStudio.modeScenes")
+            modeButton("Comic", icon: "rectangle.3.group", target: .comic, id: "storyStudio.modeComic")
+        }
+        .padding(3)
+        .neuInset(cornerRadius: 8)
+    }
+
+    private func modeButton(_ title: String, icon: String, target: StudioMode, id: String) -> some View {
+        let active = mode == target
+        return Button {
+            mode = target
+            if target == .comic { comicVM?.chapter = viewModel.selectedChapter }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption)
+                .fontWeight(active ? .semibold : .regular)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? Color.neuAccent.opacity(0.2) : Color.clear)
+                )
+                .foregroundColor(active ? .neuAccent : .neuTextSecondary)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: - Chapters Section
@@ -267,6 +348,12 @@ struct StoryStudioView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         viewModel.selectedChapter = chapter
+                    }
+                    .contextMenu {
+                        Button("Generate chapter") { viewModel.generateChapter(chapter) }
+                            .disabled(viewModel.isGenerating)
+                        Button("Generate all ungenerated") { viewModel.generateAllUngenerated() }
+                            .disabled(viewModel.isGenerating)
                     }
 
                     // Scenes in chapter
@@ -674,6 +761,12 @@ struct StoryStudioView: View {
         VStack(spacing: 10) {
             if viewModel.isGenerating {
                 NeumorphicProgressBar(value: viewModel.progressFraction)
+                if let batch = viewModel.batchProgress {
+                    Text("Panel \(min(batch.done + 1, batch.total)) of \(batch.total)")
+                        .font(.caption)
+                        .fontWeight(.medium)
+                        .accessibilityIdentifier("storyStudio_batchProgress")
+                }
                 Text(viewModel.progress.description)
                     .font(.caption)
                     .foregroundColor(.neuTextSecondary)
@@ -699,6 +792,21 @@ struct StoryStudioView: View {
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .help("Open Story Studio images folder")
                 }
+
+                HStack(spacing: 10) {
+                    Button("Generate chapter") {
+                        if let chapter = viewModel.selectedChapter { viewModel.generateChapter(chapter) }
+                    }
+                    .buttonStyle(NeumorphicButtonStyle())
+                    .disabled(viewModel.selectedChapter == nil)
+                    .accessibilityIdentifier("storyStudio_generateChapter")
+
+                    Button("Generate all ungenerated") {
+                        viewModel.generateAllUngenerated()
+                    }
+                    .buttonStyle(NeumorphicButtonStyle())
+                    .accessibilityIdentifier("storyStudio_generateAll")
+                }
             }
 
             if let error = viewModel.errorMessage {
@@ -708,6 +816,13 @@ struct StoryStudioView: View {
                     .padding(6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .neuInset(cornerRadius: 6)
+            } else if let status = viewModel.statusMessage {
+                Text(status)
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("storyStudio_statusMessage")
             }
 
             if let warning = viewModel.modelWarning {
@@ -974,11 +1089,61 @@ struct ProjectSettingsSheet: View {
 
                     // Negative prompt
                     negativePromptSection
+
+                    Divider()
+
+                    // Comic page settings
+                    comicSettingsSection
                 }
                 .padding(20)
             }
         }
         .frame(minWidth: 560, maxWidth: 560, minHeight: 500, maxHeight: 700)
+    }
+
+    // MARK: - Comic Settings
+
+    private var comicSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            NeuSectionHeader("Comic", icon: "rectangle.3.group")
+
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Page Size")
+                        .font(.subheadline)
+                        .foregroundColor(.neuTextSecondary)
+                    Picker("Page Size", selection: $project.comicPageSize) {
+                        Text("US Comic (6.625 × 10.25 in)").tag("usComic")
+                        Text("A4 (8.27 × 11.69 in)").tag("a4")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 230)
+                    .accessibilityIdentifier("projectSettings_comicPageSize")
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Export DPI")
+                        .font(.subheadline)
+                        .foregroundColor(.neuTextSecondary)
+                    Picker("Export DPI", selection: $project.comicDPI) {
+                        ForEach([150, 200, 300, 400, 600], id: \.self) { dpi in
+                            Text("\(dpi)").tag(dpi)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 90)
+                    .accessibilityIdentifier("projectSettings_comicDPI")
+                }
+            }
+
+            Toggle("Right-to-left reading (manga)", isOn: $project.comicReadingRTL)
+                .accessibilityIdentifier("projectSettings_comicRTL")
+            Text("Mirrors page layouts. Re-layout pages to re-flow existing balloons.")
+                .font(.caption)
+                .foregroundColor(.neuTextSecondary)
+        }
     }
 
     // MARK: - Project Identity

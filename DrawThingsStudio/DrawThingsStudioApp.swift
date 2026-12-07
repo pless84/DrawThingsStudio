@@ -42,23 +42,12 @@ struct DrawThingsStudioApp: App {
         //   v1–v2: various early schema changes
         //   v3: switched to explicit store URL
         //   v4: added SceneVariant.isApproved (additive — no wipe needed)
-        let currentSchemaVersion = 4
+        //   v5: comic models + scene dialogue lines (additive)
+        let currentSchemaVersion = 5
         let lastDestructiveVersion = 3  // last version that required a store wipe
         let schemaVersionKey = "dts.schemaVersion"
 
-        let schema = Schema([
-            SavedWorkflow.self,
-            ModelConfig.self,
-            SavedPipeline.self,
-            StoryProject.self,
-            StoryCharacter.self,
-            CharacterAppearance.self,
-            StorySetting.self,
-            StoryChapter.self,
-            StoryScene.self,
-            SceneCharacterPresence.self,
-            SceneVariant.self
-        ])
+        let schema = AppSchema.schema  // model list lives in ComicDataModels.swift (shared with tests)
 
         // Naming the configuration pins the store filename to
         // "DrawThingsStudio.store" so the migration path is predictable —

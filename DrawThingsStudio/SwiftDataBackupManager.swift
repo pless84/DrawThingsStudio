@@ -100,21 +100,21 @@ final class SwiftDataBackupManager {
         if !presets.isEmpty {
             let backupPresets = presets.map { StudioConfigPreset(from: $0) }
             if let data = try? encoder.encode(backupPresets) {
-                try? data.write(to: presetsURL)
+                try? data.write(to: presetsURL, options: .atomic)
             }
         }
 
         if !workflows.isEmpty {
             let backupWorkflows = workflows.map { WorkflowBackup(from: $0) }
             if let data = try? encoder.encode(backupWorkflows) {
-                try? data.write(to: workflowsURL)
+                try? data.write(to: workflowsURL, options: .atomic)
             }
         }
 
         if !pipelines.isEmpty {
             let backupPipelines = pipelines.map { PipelineBackup(from: $0) }
             if let data = try? encoder.encode(backupPipelines) {
-                try? data.write(to: pipelinesURL)
+                try? data.write(to: pipelinesURL, options: .atomic)
             }
         }
 
@@ -211,7 +211,7 @@ final class SwiftDataBackupManager {
         encoder.dateEncodingStrategy = .iso8601
         let backups = projects.map { StoryProjectBackup(from: $0) }
         if let data = try? encoder.encode(backups) {
-            try? data.write(to: storyProjectsURL)
+            try? data.write(to: storyProjectsURL, options: .atomic)
             logger.info("Story backup written: \(backups.count) projects")
         }
     }
@@ -256,6 +256,10 @@ struct StoryProjectBackup: Codable {
     let characters: [StoryCharacterBackup]
     let settings: [StorySettingBackup]
     let chapters: [StoryChapterBackup]
+    // Comic fields: optional so backups predating the comic workflow still decode.
+    let comicReadingRTL: Bool?
+    let comicPageSize: String?
+    let comicDPI: Int?
 
     init(from p: StoryProject) {
         id = p.id
@@ -279,6 +283,9 @@ struct StoryProjectBackup: Codable {
         characters = p.characters.map { StoryCharacterBackup(from: $0) }
         settings = p.settings.map { StorySettingBackup(from: $0) }
         chapters = p.chapters.sorted { $0.sortOrder < $1.sortOrder }.map { StoryChapterBackup(from: $0) }
+        comicReadingRTL = p.comicReadingRTL
+        comicPageSize = p.comicPageSize
+        comicDPI = p.comicDPI
     }
 
     func insert(into context: ModelContext) {
@@ -294,6 +301,9 @@ struct StoryProjectBackup: Codable {
         project.coverImageData = coverImageData
         project.createdAt = createdAt
         project.modifiedAt = modifiedAt
+        if let comicReadingRTL { project.comicReadingRTL = comicReadingRTL }
+        if let comicPageSize { project.comicPageSize = comicPageSize }
+        if let comicDPI { project.comicDPI = comicDPI }
         context.insert(project)
         for c in characters {
             let char = c.toModel()
@@ -327,6 +337,22 @@ struct StoryProjectBackup: Codable {
                     let variant = v.toModel()
                     variant.scene = scene
                     context.insert(variant)
+                }
+            }
+            // Pages after scenes (placements reference scenes by id). Insert before relating.
+            for pg in ch.pages ?? [] {
+                let page = pg.toModel()
+                context.insert(page)
+                page.chapter = chapter
+                for pl in pg.placements {
+                    let placement = pl.toModel()
+                    context.insert(placement)
+                    placement.page = page
+                    for bl in pl.balloons {
+                        let balloon = bl.toModel()
+                        context.insert(balloon)
+                        balloon.placement = placement
+                    }
                 }
             }
         }
@@ -438,10 +464,12 @@ struct StoryChapterBackup: Codable {
     let chapterDescription: String?
     let sortOrder: Int
     let scenes: [StorySceneBackup]
+    let pages: [ComicPageBackup]?
 
     init(from ch: StoryChapter) {
         id = ch.id; title = ch.title; chapterDescription = ch.chapterDescription; sortOrder = ch.sortOrder
         scenes = ch.scenes.sorted { $0.sortOrder < $1.sortOrder }.map { StorySceneBackup(from: $0) }
+        pages = ch.pages.sorted { $0.sortOrder < $1.sortOrder }.map { ComicPageBackup(from: $0) }
     }
 
     func toModel() -> StoryChapter {
@@ -478,6 +506,7 @@ struct StorySceneBackup: Codable {
     let settingId: UUID?
     let characterPresences: [SceneCharacterPresenceBackup]
     let variants: [SceneVariantBackup]
+    let dialogueLinesJSON: String?
 
     init(from sc: StoryScene) {
         id = sc.id; title = sc.title; sceneDescription = sc.sceneDescription
@@ -494,6 +523,7 @@ struct StorySceneBackup: Codable {
         settingId = sc.settingId
         characterPresences = sc.characterPresences.map { SceneCharacterPresenceBackup(from: $0) }
         variants = sc.variants.sorted { $0.generatedAt < $1.generatedAt }.map { SceneVariantBackup(from: $0) }
+        dialogueLinesJSON = sc.dialogueLinesJSON
     }
 
     func toModel() -> StoryScene {
@@ -508,6 +538,7 @@ struct StorySceneBackup: Codable {
         sc.seedOverride = seedOverride; sc.strengthOverride = strengthOverride
         sc.sourceImagePath = sourceImagePath; sc.generatedImageData = generatedImageData
         sc.isApproved = isApproved; sc.panelSizeHint = panelSizeHint
+        sc.dialogueLinesJSON = dialogueLinesJSON
         return sc
     }
 }
@@ -559,5 +590,87 @@ struct SceneVariantBackup: Codable {
             isSelected: isSelected, isApproved: isApproved, rating: rating, notes: notes)
         v.id = id; v.generatedAt = generatedAt
         return v
+    }
+}
+
+
+// MARK: - Comic backup structs
+
+struct ComicPageBackup: Codable {
+    let id: UUID
+    let sortOrder: Int
+    let templateId: String
+    let placements: [ComicPanelPlacementBackup]
+
+    init(from p: ComicPage) {
+        id = p.id; sortOrder = p.sortOrder; templateId = p.templateId
+        placements = p.placements.sorted { $0.slotIndex < $1.slotIndex }.map { ComicPanelPlacementBackup(from: $0) }
+    }
+
+    func toModel() -> ComicPage {
+        let p = ComicPage(sortOrder: sortOrder, templateId: templateId)
+        p.id = id
+        return p
+    }
+}
+
+struct ComicPanelPlacementBackup: Codable {
+    let id: UUID
+    let slotIndex: Int
+    let sceneId: UUID
+    let cropZoom: Double
+    let cropOffsetX: Double
+    let cropOffsetY: Double
+    let balloons: [ComicBalloonBackup]
+
+    init(from p: ComicPanelPlacement) {
+        id = p.id; slotIndex = p.slotIndex; sceneId = p.sceneId
+        cropZoom = p.cropZoom; cropOffsetX = p.cropOffsetX; cropOffsetY = p.cropOffsetY
+        balloons = p.balloons.sorted { $0.sortOrder < $1.sortOrder }.map { ComicBalloonBackup(from: $0) }
+    }
+
+    func toModel() -> ComicPanelPlacement {
+        let p = ComicPanelPlacement(slotIndex: slotIndex, sceneId: sceneId, cropZoom: cropZoom,
+                                    cropOffsetX: cropOffsetX, cropOffsetY: cropOffsetY)
+        p.id = id
+        return p
+    }
+}
+
+struct ComicBalloonBackup: Codable {
+    let id: UUID
+    let kindRaw: String
+    let text: String
+    let speakerName: String?
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let tailX: Double
+    let tailY: Double
+    let userEdited: Bool
+    let sortOrder: Int
+    // Optional: absent in older backups.
+    let sourceRole: String?
+    let sourceText: String?
+    let sourceIndex: Int?
+    let sourceCount: Int?
+
+    init(from b: ComicBalloon) {
+        id = b.id; kindRaw = b.kindRaw; text = b.text; speakerName = b.speakerName
+        x = b.x; y = b.y; width = b.width; height = b.height
+        tailX = b.tailX; tailY = b.tailY; userEdited = b.userEdited; sortOrder = b.sortOrder
+        sourceRole = b.sourceRole; sourceText = b.sourceText
+        sourceIndex = b.sourceIndex; sourceCount = b.sourceCount
+    }
+
+    func toModel() -> ComicBalloon {
+        let b = ComicBalloon(kind: BalloonKind(rawValue: kindRaw) ?? .speech, text: text,
+                             speakerName: speakerName, x: x, y: y, width: width, height: height,
+                             tailX: tailX, tailY: tailY, userEdited: userEdited, sortOrder: sortOrder)
+        b.id = id
+        b.sourceRole = sourceRole; b.sourceText = sourceText
+        b.sourceIndex = sourceIndex; b.sourceCount = sourceCount
+        return b
     }
 }

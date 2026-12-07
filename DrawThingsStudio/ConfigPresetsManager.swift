@@ -325,7 +325,7 @@ final class ConfigPresetsManager {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(presets)
-        try data.write(to: presetsFilePath)
+        try data.write(to: presetsFilePath, options: .atomic)
         logger.info("Exported \(configs.count) presets to \(self.presetsFilePath.path)")
         return presetsFilePath
     }
@@ -354,7 +354,7 @@ final class ConfigPresetsManager {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(dtConfigs)
-        try data.write(to: url)
+        try data.write(to: url, options: .atomic)
         logger.info("Exported \(configs.count) presets in Draw Things format")
     }
 

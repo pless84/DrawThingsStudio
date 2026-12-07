@@ -104,7 +104,7 @@ final class ImageStorageManager: ObservableObject {
         let pngWithMeta = injectPNGTextChunk(into: basePngData, keyword: "parameters", text: parametersText)
 
         do {
-            try pngWithMeta.write(to: imageURL)
+            try Self.writeFileAtomically(pngWithMeta, to: imageURL)
         } catch {
             logger.error("Failed to write image file: \(error.localizedDescription)")
             return nil
@@ -123,7 +123,7 @@ final class ImageStorageManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let jsonData = try encoder.encode(metadata)
-            try jsonData.write(to: metadataURL)
+            try Self.writeFileAtomically(jsonData, to: metadataURL)
         } catch {
             logger.warning("Failed to write metadata file: \(error.localizedDescription)")
             // Non-fatal: image is saved even without metadata
@@ -142,6 +142,14 @@ final class ImageStorageManager: ObservableObject {
         savedImages.insert(generatedImage, at: 0)
         logger.info("Saved image to \(imageURL.path)")
         return generatedImage
+    }
+
+    /// Writes a file so readers only ever see the old complete file or the new complete file: the
+    /// data goes to a temporary file that is then renamed into place. Panel images are read while
+    /// generation may still be saving (e.g. the comic export check), so a half-written PNG that
+    /// happens to decode must never be visible.
+    nonisolated static func writeFileAtomically(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
     }
 
     /// Save a Story Studio scene variant to the StoryStudioImages directory.
@@ -178,7 +186,7 @@ final class ImageStorageManager: ObservableObject {
 
         let pngData = injectPNGTextChunk(into: mutableData as Data, keyword: "parameters", text: parametersText)
         do {
-            try pngData.write(to: imageURL)
+            try Self.writeFileAtomically(pngData, to: imageURL)
         } catch {
             logger.error("Failed to write Story Studio image: \(error.localizedDescription)")
             return nil
@@ -186,7 +194,7 @@ final class ImageStorageManager: ObservableObject {
 
         let metadata = ImageMetadata(prompt: prompt, negativePrompt: negativePrompt, config: config, generatedAt: Date(), inferenceTimeMs: nil)
         if let jsonData = try? JSONEncoder().encode(metadata) {
-            try? jsonData.write(to: metadataURL)
+            try? Self.writeFileAtomically(jsonData, to: metadataURL)
         }
 
         logger.info("Saved Story Studio image to \(imageURL.path)")

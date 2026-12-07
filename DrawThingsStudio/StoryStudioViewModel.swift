@@ -21,9 +21,17 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Selection State
 
-    @Published var selectedProject: StoryProject?
-    @Published var selectedChapter: StoryChapter?
-    @Published var selectedScene: StoryScene?
+    // Changing the selected project, chapter or scene clears the neutral `statusMessage`
+    // (it describes the previous selection); re-selecting the same item keeps it.
+    @Published var selectedProject: StoryProject? {
+        didSet { if oldValue?.id != selectedProject?.id { statusMessage = nil } }
+    }
+    @Published var selectedChapter: StoryChapter? {
+        didSet { if oldValue?.id != selectedChapter?.id { statusMessage = nil } }
+    }
+    @Published var selectedScene: StoryScene? {
+        didSet { if oldValue?.id != selectedScene?.id { statusMessage = nil } }
+    }
 
     // MARK: - Editor State
 
@@ -40,8 +48,12 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var isGenerating = false
     @Published var progress: GenerationProgress = .starting
     @Published var progressFraction: Double = 0
+    /// Set while a chapter/all batch is running ("Panel n of N").
+    @Published var batchProgress: (done: Int, total: Int)?
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
     @Published var errorMessage: String?
+    /// Neutral (non-error) generation status, e.g. "All panels already generated".
+    @Published var statusMessage: String?
     /// Non-blocking warning, e.g. when the model can't be checked against Draw Things' local models.
     @Published var modelWarning: String?
 
@@ -52,9 +64,28 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Private
 
-    private var client: (any DrawThingsProvider)?
+    /// Internal (not private) so unit tests can inject a fake provider.
+    var client: (any DrawThingsProvider)?
     private var generationTask: Task<Void, Never>?
+    /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
+    /// still finish later; only the run whose token is current may write the trailing state.
+    private var generationRunID = UUID()
     private var modelContext: ModelContext?
+
+    /// Comic-layout hook: called after a scene's dialogue/narration edits and on approve/unapprove
+    /// so the Comic tab can rebuild balloons (an unapproved scene keeps its placement as a grey
+    /// placeholder). Kept as a closure to
+    /// avoid coupling this view model to `ComicLayoutViewModel`.
+    var onSceneChanged: ((StoryScene) -> Void)?
+    /// Comic-layout hook: called just before a scene is deleted so the Comic tab can remove its
+    /// placements and refresh the affected page thumbnails.
+    var onSceneWillBeDeleted: ((StoryScene) -> Void)?
+    /// Comic-layout hook: called just before a chapter is deleted so the Comic tab can close it
+    /// at once (the view's selection observer only runs after the deletion).
+    var onChapterWillBeDeleted: ((StoryChapter) -> Void)?
+    /// Comic-layout hook: called just before a project is deleted, for the same reason.
+    var onProjectWillBeDeleted: ((StoryProject) -> Void)?
+    private var pendingSceneChange: (scene: StoryScene, task: Task<Void, Never>)?
 
     // MARK: - Setup
 
@@ -91,6 +122,7 @@ final class StoryStudioViewModel: ObservableObject {
 
     func deleteProject(_ project: StoryProject) {
         guard let context = modelContext else { return }
+        onProjectWillBeDeleted?(project)
         if selectedProject?.id == project.id {
             selectedProject = nil
             selectedChapter = nil
@@ -129,6 +161,7 @@ final class StoryStudioViewModel: ObservableObject {
 
     func deleteChapter(_ chapter: StoryChapter) {
         guard let context = modelContext, let project = selectedProject else { return }
+        onChapterWillBeDeleted?(chapter)
         if selectedChapter?.id == chapter.id {
             selectedChapter = nil
             selectedScene = nil
@@ -160,6 +193,7 @@ final class StoryStudioViewModel: ObservableObject {
 
     func deleteScene(_ scene: StoryScene) {
         guard let context = modelContext, let chapter = scene.chapter else { return }
+        onSceneWillBeDeleted?(scene)
         if selectedScene?.id == scene.id {
             selectedScene = nil
         }
@@ -320,132 +354,261 @@ final class StoryStudioViewModel: ObservableObject {
 
         guard !isGenerating else { return }
 
-        let modelCheck = DrawThingsAssetManager.shared.checkLocalModel(project.baseModelName)
-        if let error = modelCheck.blockingError(role: "project model") {
-            errorMessage = error + " (Project settings → Model)"
-            modelWarning = nil
-            return
-        }
-        modelWarning = modelCheck.warning(role: "project model")
+        guard passesLocalModelCheck(project) else { return }
 
         errorMessage = nil
+        statusMessage = nil
         isGenerating = true
         progressFraction = 0
         progress = .starting
 
+        let runID = UUID()
+        generationRunID = runID
+        let prompt = editablePrompt.isEmpty ? nil : editablePrompt
         generationTask = Task {
             do {
-                let settings = AppSettings.shared
-                if client == nil {
-                    client = settings.createDrawThingsClient()
-                }
-
-                guard let client = client else {
-                    throw DrawThingsError.connectionFailed("No client available")
-                }
-
-                let connected = await client.checkConnection()
-                guard connected else {
-                    throw DrawThingsError.connectionFailed("Draw Things is not reachable")
-                }
-                connectionStatus = .connected
-
-                // Assemble prompt
-                let assembled = PromptAssembler.assemble(
-                    scene: scene,
-                    project: project,
-                    characters: project.characters,
-                    settings: project.settings
-                )
-
-                // Use editable prompt if user modified it
-                let finalPrompt = editablePrompt.isEmpty ? assembled.positivePrompt : editablePrompt
-
-                var config = assembled.toGenerationConfig(project: project, scene: scene)
-                config.negativePrompt = assembled.negativePrompt
-
-                // Apply LoRAs
-                config.loras = assembled.loras.map {
-                    DrawThingsGenerationConfig.LoRAConfig(file: $0.file, weight: $0.weight)
-                }
-
-                // Always generate exactly one image per call — same as ImageGenerationViewModel.
-                // Without this Draw Things may return multiple images if its own batch
-                // count is > 1, which would create unwanted duplicate variants.
-                config.batchCount = 1
-                config.batchSize = 1
-
-                let images = try await client.generateImage(
-                    prompt: finalPrompt,
-                    config: config,
-                    onProgress: { [weak self] progress in
-                        self?.progress = progress
-                        self?.progressFraction = progress.fraction
-                    }
-                )
-
-                // Save variants and persist to GeneratedImages on disk.
-                // Images are stored as files via ImageStorageManager (not as Data
-                // blobs in SwiftData) to prevent SQLite store bloat. The variant
-                // only stores the file path; imageData is intentionally nil.
-                // The resolved seed is stored (config.seed == -1 means random; the
-                // actual seed used is unknowable without Draw Things returning it,
-                // so we store 0 as a placeholder rather than the -1 sentinel which
-                // would make variants appear non-reproducible in the UI).
-                for image in images {
-                    let savedURL = await ImageStorageManager.shared.saveImageForStoryStudio(
-                        image,
-                        prompt: finalPrompt,
-                        negativePrompt: assembled.negativePrompt,
-                        config: config
-                    )
-                    let resolvedSeed = config.seed >= 0 ? config.seed : 0
-                    let variant = SceneVariant(
-                        prompt: finalPrompt,
-                        negativePrompt: assembled.negativePrompt,
-                        seed: resolvedSeed,
-                        imageData: nil,
-                        imagePath: savedURL?.path,
-                        isSelected: scene.variants.isEmpty
-                    )
-                    // Insert into context before establishing any relationships.
-                    // SwiftData 1.0 (macOS 14) crashes with EXC_BAD_INSTRUCTION if you
-                    // set inverse relationships between objects not yet managed by a
-                    // ModelContext.
-                    modelContext?.insert(variant)
-                    variant.scene = scene
-                    scene.variants.append(variant)
-
-                    // generatedImageData is not populated for new variants;
-                    // views load the image via imageForVariant() using variant.imagePath.
-                }
-
-                project.modifiedAt = Date()
-                progress = .complete
-                progressFraction = 1.0
-                logger.info("Generated scene: \(scene.title)")
-
+                try await generate(scene: scene, project: project, promptOverride: prompt, runID: runID)
             } catch is CancellationError {
-                progress = .failed("Cancelled")
-                errorMessage = "Generation was cancelled"
+                // User-initiated cancel: cancelGeneration() already reset the state; not an error.
             } catch let error as DrawThingsError {
-                progress = .failed(error.localizedDescription)
-                errorMessage = error.localizedDescription
-                connectionStatus = .error(error.localizedDescription)
+                if isCurrentRun(runID) {
+                    progress = .failed(error.localizedDescription)
+                    errorMessage = error.localizedDescription
+                    connectionStatus = .error(error.localizedDescription)
+                }
             } catch {
-                progress = .failed(error.localizedDescription)
-                errorMessage = error.localizedDescription
+                if isCurrentRun(runID) {
+                    progress = .failed(error.localizedDescription)
+                    errorMessage = error.localizedDescription
+                }
             }
 
+            guard isCurrentRun(runID) else { return }
             isGenerating = false
+            generationTask = nil
         }
     }
 
+    private func isCurrentRun(_ runID: UUID) -> Bool {
+        generationRunID == runID && !Task.isCancelled
+    }
+
+    /// The scene still exists (not deleted from its context).
+    private func isLive(_ scene: StoryScene) -> Bool {
+        scene.modelContext != nil && !scene.isDeleted
+    }
+
+    /// Generates one image for `scene` and appends it as a variant.
+    /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
+    /// Throws on connection/generation failure; callers own error presentation.
+    /// `runID` (from generateScene/runBatch) stops a stale run from writing progress.
+    /// Checks the project model against Draw Things' local model files. Sets `errorMessage`
+    /// and returns false when it is not installed; otherwise sets `modelWarning` when the
+    /// model can't be checked and returns true.
+    private func passesLocalModelCheck(_ project: StoryProject) -> Bool {
+        let check = DrawThingsAssetManager.shared.checkLocalModel(project.baseModelName)
+        if let error = check.blockingError(role: "project model") {
+            errorMessage = error + " (Project settings → Model)"
+            statusMessage = nil
+            modelWarning = nil
+            return false
+        }
+        modelWarning = check.warning(role: "project model")
+        return true
+    }
+
+    func generate(scene: StoryScene, project: StoryProject, promptOverride: String?,
+                  runID: UUID? = nil) async throws {
+        let isCurrent: () -> Bool = { [weak self] in
+            guard let runID else { return true }
+            return self?.generationRunID == runID
+        }
+        let settings = AppSettings.shared
+        if client == nil {
+            client = settings.createDrawThingsClient()
+        }
+
+        guard let client = client else {
+            throw DrawThingsError.connectionFailed("No client available")
+        }
+
+        let connected = await client.checkConnection()
+        guard connected else {
+            throw DrawThingsError.connectionFailed("Draw Things is not reachable")
+        }
+        if isCurrent() { connectionStatus = .connected }
+
+        // Assemble prompt
+        let assembled = PromptAssembler.assemble(
+            scene: scene,
+            project: project,
+            characters: project.characters,
+            settings: project.settings
+        )
+
+        // Use editable prompt if user modified it
+        let finalPrompt = promptOverride ?? assembled.positivePrompt
+
+        var config = assembled.toGenerationConfig(project: project, scene: scene)
+        config.negativePrompt = assembled.negativePrompt
+
+        // Apply LoRAs
+        config.loras = assembled.loras.map {
+            DrawThingsGenerationConfig.LoRAConfig(file: $0.file, weight: $0.weight)
+        }
+
+        // Always generate exactly one image per call — same as ImageGenerationViewModel.
+        // Without this Draw Things may return multiple images if its own batch
+        // count is > 1, which would create unwanted duplicate variants.
+        config.batchCount = 1
+        config.batchSize = 1
+
+        let images = try await client.generateImage(
+            prompt: finalPrompt,
+            config: config,
+            onProgress: { [weak self] progress in
+                guard isCurrent() else { return }
+                self?.progress = progress
+                self?.progressFraction = progress.fraction
+            }
+        )
+
+        // The clients don't observe cancellation, so honour it here, before any variant is saved.
+        try Task.checkCancellation()
+        // The scene may have been deleted while Draw Things was generating.
+        guard isLive(scene) else {
+            logger.info("Scene was deleted during generation; result discarded")
+            return
+        }
+
+        // Save variants and persist to GeneratedImages on disk.
+        // Images are stored as files via ImageStorageManager (not as Data
+        // blobs in SwiftData) to prevent SQLite store bloat. The variant
+        // only stores the file path; imageData is intentionally nil.
+        // The resolved seed is stored (config.seed == -1 means random; the
+        // actual seed used is unknowable without Draw Things returning it,
+        // so we store 0 as a placeholder rather than the -1 sentinel which
+        // would make variants appear non-reproducible in the UI).
+        for image in images {
+            let savedURL = await ImageStorageManager.shared.saveImageForStoryStudio(
+                image,
+                prompt: finalPrompt,
+                negativePrompt: assembled.negativePrompt,
+                config: config
+            )
+            let resolvedSeed = config.seed >= 0 ? config.seed : 0
+            let variant = SceneVariant(
+                prompt: finalPrompt,
+                negativePrompt: assembled.negativePrompt,
+                seed: resolvedSeed,
+                imageData: nil,
+                imagePath: savedURL?.path,
+                isSelected: scene.variants.isEmpty
+            )
+            // Insert into context before establishing any relationships.
+            // SwiftData 1.0 (macOS 14) crashes with EXC_BAD_INSTRUCTION if you
+            // set inverse relationships between objects not yet managed by a
+            // ModelContext.
+            modelContext?.insert(variant)
+            variant.scene = scene
+            scene.variants.append(variant)
+
+            // generatedImageData is not populated for new variants;
+            // views load the image via imageForVariant() using variant.imagePath.
+        }
+
+        project.modifiedAt = Date()
+        if isCurrent() {
+            progress = .complete
+            progressFraction = 1.0
+        }
+        logger.info("Generated scene: \(scene.title)")
+    }
+
+    // MARK: - Batch generation
+
+    /// Generate every scene in `chapter` that has no variants yet.
+    func generateChapter(_ chapter: StoryChapter) {
+        guard let project = selectedProject else { errorMessage = "No project selected"; return }
+        runBatch(scenes: chapter.sortedScenes, project: project)
+    }
+
+    /// Generate every scene without variants across all chapters, in order.
+    func generateAllUngenerated() {
+        guard let project = selectedProject else { errorMessage = "No project selected"; return }
+        runBatch(scenes: project.sortedChapters.flatMap { $0.sortedScenes }, project: project)
+    }
+
+    /// Sequential batch. Skips scenes that already have variants or were deleted (also when deleted
+    /// mid-batch). With nothing to generate, statusMessage says so. Cancel cancels the task,
+    /// aborting the in-flight panel (no partial variant is saved) and skipping the rest.
+    /// If one panel fails the batch continues with the next one; at the end errorMessage
+    /// reads "<k> of <N> panels failed: <last error>". Draw Things being unreachable will
+    /// thus fail each panel quickly rather than abort.
+    private func runBatch(scenes: [StoryScene], project: StoryProject) {
+        guard !isGenerating else { return }
+        guard !project.baseModelName.isEmpty else {
+            errorMessage = "Please set a model in project settings"
+            return
+        }
+        guard passesLocalModelCheck(project) else { return }
+        let live = scenes.filter(isLive)
+        let pending = live.filter { $0.variants.isEmpty }
+        guard !pending.isEmpty else {
+            errorMessage = nil
+            statusMessage = live.isEmpty ? "No panels to generate" : "All panels already generated"
+            return
+        }
+
+        errorMessage = nil
+        statusMessage = nil
+        isGenerating = true
+        progressFraction = 0
+        progress = .starting
+        batchProgress = (done: 0, total: pending.count)
+
+        let runID = UUID()
+        generationRunID = runID
+        generationTask = Task {
+            var failures = 0
+            var lastError = ""
+            for (index, scene) in pending.enumerated() {
+                if !isCurrentRun(runID) { break }
+                guard isLive(scene) else { continue }       // deleted while the batch was running
+                batchProgress = (done: index, total: pending.count)
+                progressFraction = 0
+                do {
+                    try await generate(scene: scene, project: project, promptOverride: nil, runID: runID)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    if !isCurrentRun(runID) { break }
+                    failures += 1
+                    lastError = "\(scene.title): \(error.localizedDescription)"
+                }
+            }
+            guard isCurrentRun(runID) else { return }
+            if failures > 0 {
+                errorMessage = "\(failures) of \(pending.count) panels failed: \(lastError)"
+            } else {
+                progress = .complete
+            }
+            batchProgress = nil
+            isGenerating = false
+            generationTask = nil
+        }
+    }
+
+    /// Cancels the current run. Its late result is ignored (see `generationRunID`); a user cancel
+    /// shows a neutral status, not an error.
     func cancelGeneration() {
         generationTask?.cancel()
         generationTask = nil
+        generationRunID = UUID()
+        batchProgress = nil
         isGenerating = false
         progress = .failed("Cancelled")
+        statusMessage = "Generation cancelled"
     }
 
     func checkConnection() async {
@@ -478,7 +641,11 @@ final class StoryStudioViewModel: ObservableObject {
     func deleteVariant(_ variant: SceneVariant) {
         guard let context = modelContext, let scene = selectedScene else { return }
         let wasSelected = variant.isSelected
+        let wasApproved = variant.isApproved
         scene.variants.removeAll { $0.id == variant.id }
+        if wasApproved {
+            scene.isApproved = scene.variants.contains(where: { $0.isApproved })
+        }
 
         if wasSelected, let first = scene.variants.first {
             first.isSelected = true
@@ -488,6 +655,7 @@ final class StoryStudioViewModel: ObservableObject {
         }
         selectedProject?.modifiedAt = Date()
         context.delete(variant)
+        if wasApproved { onSceneChanged?(scene) }
     }
 
     /// Load image data for a variant from its file path (preferred) or legacy imageData blob.
@@ -516,6 +684,7 @@ final class StoryStudioViewModel: ObservableObject {
         variant.isApproved = true
         scene.isApproved = true
         selectedProject?.modifiedAt = Date()
+        onSceneChanged?(scene)
     }
 
     func unapproveVariant(_ variant: SceneVariant) {
@@ -523,6 +692,30 @@ final class StoryStudioViewModel: ObservableObject {
         variant.isApproved = false
         scene.isApproved = scene.variants.contains(where: { $0.isApproved })
         selectedProject?.modifiedAt = Date()
+        onSceneChanged?(scene)
+    }
+
+    /// Notifies `onSceneChanged` immediately.
+    func sceneContentChanged(_ scene: StoryScene) {
+        onSceneChanged?(scene)
+    }
+
+    /// Debounced (300 ms) notification for per-keystroke scene edits. A pending change for a
+    /// different scene is flushed first so it is not lost.
+    func scheduleSceneContentChanged(_ scene: StoryScene) {
+        if let pending = pendingSceneChange {
+            pending.task.cancel()
+            if pending.scene.id != scene.id, isLive(pending.scene) { onSceneChanged?(pending.scene) }
+        }
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingSceneChange = nil
+            // The scene may have been deleted during the debounce window.
+            guard self.isLive(scene) else { return }
+            self.onSceneChanged?(scene)
+        }
+        pendingSceneChange = (scene, task)
     }
 
     // MARK: - Reference Image Handling

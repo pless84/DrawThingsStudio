@@ -528,7 +528,7 @@ final class StoryflowExecutor {
         }
 
         do {
-            try pngData.write(to: fileURL)
+            try pngData.write(to: fileURL, options: .atomic)
             return .success(instruction, message: "Saved: \(path)", imageCount: imageCount)
         } catch {
             return .failed(instruction, error: "Failed to save: \(error.localizedDescription)")

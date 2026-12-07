@@ -306,7 +306,7 @@ final class ImageInspectorViewModel: ObservableObject {
         if let tiffData = entry.image.tiffRepresentation,
            let bitmapRep = NSBitmapImageRep(data: tiffData),
            let pngData = bitmapRep.representation(using: .png, properties: [:]) {
-            try? pngData.write(to: imageURL)
+            try? pngData.write(to: imageURL, options: .atomic)
         }
 
         // Save metadata sidecar
@@ -315,7 +315,7 @@ final class ImageInspectorViewModel: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let jsonData = try? encoder.encode(persisted) {
-            try? jsonData.write(to: metaURL)
+            try? jsonData.write(to: metaURL, options: .atomic)
         }
     }
 

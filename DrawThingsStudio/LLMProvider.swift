@@ -85,6 +85,10 @@ struct LLMGenerationOptions {
 
     static let creative = LLMGenerationOptions(temperature: 0.9, topP: 0.95, maxTokens: 600)
     static let precise = LLMGenerationOptions(temperature: 0.3, topP: 0.8, maxTokens: 400)
+    /// Long structured (JSON) replies such as the story importer's cast and panel breakdowns: a
+    /// chapter of 4-12 panels with dialogue runs to well over 1,000 tokens, so the 500-token default
+    /// would cut the JSON off mid-object.
+    static let structuredOutput = LLMGenerationOptions(temperature: 0.5, topP: 0.9, maxTokens: 8192)
 }
 
 // MARK: - Prompt Styles
@@ -282,7 +286,7 @@ final class PromptStyleManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(stylesToSave)
-            try data.write(to: stylesFilePath)
+            try data.write(to: stylesFilePath, options: .atomic)
         } catch {
             logger.error("Failed to save styles: \(error.localizedDescription)")
         }
@@ -304,7 +308,7 @@ final class PromptStyleManager: ObservableObject {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(allStyles)
-            try data.write(to: stylesFilePath)
+            try data.write(to: stylesFilePath, options: .atomic)
             loadStyles()
         } catch {
             logger.error("Failed to create styles file: \(error.localizedDescription)")
