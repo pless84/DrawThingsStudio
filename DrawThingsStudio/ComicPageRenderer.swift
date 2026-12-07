@@ -29,14 +29,11 @@ nonisolated struct RenderablePanel: Sendable {
 }
 
 /// A balloon. `frame` and `tail` are normalized 0…1 within the panel, top-left origin.
-/// `autoTail`: the tail was placed by auto-layout (the balloon is not user-edited), so the renderer
-/// may move it when it grows the balloon over it; a user's tail is drawn where the user put it.
 nonisolated struct RenderableBalloon: Sendable {
     let kind: BalloonKind
     let text: String
     let frame: CGRect
     let tail: CGPoint
-    var autoTail = false
 }
 
 nonisolated struct RenderablePage: Sendable {
@@ -214,9 +211,10 @@ nonisolated enum ComicPageRenderer {
 
     /// Normalized tail tips as drawn for a panel's balloons (in draw order), nil for no tail.
     ///
-    /// A tail inside its balloon's drawn frame (`layoutFrame`) is hidden, except an auto-layout
-    /// tail (`autoTail`) that the planner put below the balloon and that ends inside only because
-    /// the renderer grew the balloon for its text: that one moves to just below the grown balloon.
+    /// A tail inside the balloon's stored `frame` is hidden (the editor stores the drawn frame when
+    /// a user drags a tail into it). A tail outside the stored frame that ends inside the drawn
+    /// frame (`layoutFrame`) only because the renderer grew the balloon for its text moves to just
+    /// below the grown balloon.
     /// If a balloon drawn later (on top) would cover the moved tip, the tip stops halfway to that
     /// balloon, or the tail is dropped when there is no room.
     static func drawnTails(_ balloons: [RenderableBalloon], panelSize: CGSize) -> [CGPoint?] {
@@ -225,7 +223,7 @@ nonisolated enum ComicPageRenderer {
             let b = balloons[i], n = layouts[i]
             var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
             guard n.contains(tail) else { return tail }
-            guard b.autoTail, !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
+            guard !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
             tail.y = min(n.maxY + 0.03, 1)
             for later in layouts[(i + 1)...] where later.minX <= tail.x && tail.x <= later.maxX
                 && later.maxY > n.maxY && later.minY < tail.y {

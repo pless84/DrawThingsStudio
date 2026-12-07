@@ -91,13 +91,15 @@ final class ComicPageRendererTests: XCTestCase {
     private let longText = String(repeating: "word ", count: 80)
     private let tailPanel = CGSize(width: 200, height: 200)
 
-    /// An auto-layout balloon that the renderer grows over its own tail: the tail moves below it.
-    private func grownAutoBalloon(autoTail: Bool = true) -> RenderableBalloon {
+    /// A balloon that the renderer grows over its own tail (outside the stored frame).
+    private func grownAutoBalloon() -> RenderableBalloon {
         RenderableBalloon(kind: .speech, text: longText, frame: CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.1),
-                          tail: CGPoint(x: 0.3, y: 0.25), autoTail: autoTail)
+                          tail: CGPoint(x: 0.3, y: 0.25))
     }
 
-    func testAutoTailInsideGrownBalloonMovesBelowIt() throws {
+    /// A tail swallowed only because the balloon grew moves below it; one inside the stored frame
+    /// is hidden on purpose.
+    func testTailInsideGrownBalloonMovesBelowIt() throws {
         let b = grownAutoBalloon()
         let grown = ComicPageRenderer.layoutFrame(b, panelSize: tailPanel)
         XCTAssertTrue(grown.contains(b.tail), "precondition: the grown frame swallows the tail")
@@ -105,18 +107,13 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(tail.x, 0.3, accuracy: 1e-9)
         XCTAssertEqual(tail.y, grown.maxY + 0.03, accuracy: 1e-9)
 
-        // A tail placed inside the balloon's own frame hides it, auto or not.
+        // A tail placed inside the balloon's stored frame hides it.
         let hidden = RenderableBalloon(kind: .speech, text: longText, frame: b.frame,
-                                       tail: CGPoint(x: 0.3, y: 0.15), autoTail: true)
+                                       tail: CGPoint(x: 0.3, y: 0.15))
         XCTAssertNil(ComicPageRenderer.drawnTails([hidden], panelSize: tailPanel)[0])
 
         let outside = RenderableBalloon(kind: .speech, text: "Hi", frame: b.frame, tail: CGPoint(x: 0.3, y: 0.6))
         XCTAssertEqual(ComicPageRenderer.drawnTails([outside], panelSize: tailPanel)[0], outside.tail)
-    }
-
-    /// A user's tail inside the drawn balloon is hidden, as the user sees it: never moved.
-    func testUserTailInsideGrownBalloonIsHidden() {
-        XCTAssertNil(ComicPageRenderer.drawnTails([grownAutoBalloon(autoTail: false)], panelSize: tailPanel)[0])
     }
 
     /// A moved tail never ends under a balloon drawn later: it stops halfway to it, or is dropped.

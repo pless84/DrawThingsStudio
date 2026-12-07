@@ -228,9 +228,8 @@ final class ComicLayoutViewModelTests: XCTestCase {
     }
 
     /// An auto balloon whose tail the renderer moved below the grown balloon keeps that tail where
-    /// it is drawn once the user edits the balloon (move, resize, text or kind), and the editor's
-    /// handle sits on the drawn tail.
-    func testFirstUserEditKeepsTheDrawnTail() throws {
+    /// it is drawn when the user edits the balloon (move or kind); an explicit new tail wins.
+    func testUserEditKeepsTheDrawnTail() throws {
         let (_, chapter, _) = makeChapter(count: 1, approved: [0], narration: nil)
         let vm = makeVM(chapter)
         vm.autoLayoutChapter()
@@ -264,6 +263,50 @@ final class ComicLayoutViewModelTests: XCTestCase {
         // An explicit tail from the user wins over the drawn one.
         vm.updateBalloon(moved, frame: nil, tail: CGPoint(x: 0.9, y: 0.95), text: nil)
         XCTAssertEqual(moved.tailX, 0.9, accuracy: 1e-9)
+    }
+
+    /// A user balloon whose text outgrows it keeps its tail (moved below the grown balloon), also
+    /// across repeated moves; dragging the tail into the grown balloon hides it there; and the
+    /// editor's handle sits on the drawn tail, or on the stored tail when none is drawn.
+    func testUserBalloonTailFollowsGrowthAndCanBeHidden() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0], dialogue: [], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let page = try XCTUnwrap(placement.page)
+        let panel = vm.slotRects(for: page)[placement.slotIndex].size
+        func drawnFrame(_ b: ComicBalloon) -> CGRect {
+            ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: panel)
+        }
+
+        let b = vm.addBalloon(to: placement)
+        b.tailY = b.y + b.height + 0.05                 // just below the stored frame
+        vm.updateBalloon(b, frame: nil, tail: nil, text: String(repeating: "word ", count: 80))
+        XCTAssertTrue(drawnFrame(b).contains(CGPoint(x: b.tailX, y: b.tailY)),
+                      "precondition: the longer text grows the balloon over its tail")
+        let shown = try XCTUnwrap(vm.drawnTail(for: b), "a tail the text outgrew is still drawn")
+        XCTAssertGreaterThan(shown.y, drawnFrame(b).maxY)
+        XCTAssertEqual(vm.tailHandlePositions(for: placement)[b.id], shown, "handle on the drawn tail")
+
+        for step in 1...3 {                              // moves start from the drawn frame, as in the editor
+            let n = drawnFrame(b)
+            vm.updateBalloon(b, frame: n.offsetBy(dx: 0.01, dy: 0), tail: nil, text: nil)
+            XCTAssertNotNil(vm.drawnTail(for: b), "move \(step)")
+        }
+
+        // A second grown balloon: its tail is dragged into the grown part (outside the stored frame).
+        let c = vm.addBalloon(to: placement)
+        vm.updateBalloon(c, frame: nil, tail: nil, text: String(repeating: "word ", count: 80))
+        let n = drawnFrame(c)
+        let inside = CGPoint(x: n.midX, y: n.maxY - 0.02)
+        func stored(_ b: ComicBalloon) -> CGRect { CGRect(x: b.x, y: b.y, width: b.width, height: b.height) }
+        XCTAssertFalse(stored(c).contains(inside), "precondition: the point is only in the grown part")
+        vm.updateBalloon(c, frame: nil, tail: inside, text: nil)
+        XCTAssertNil(vm.drawnTail(for: c), "a tail dragged into the drawn balloon hides it")
+        XCTAssertTrue(stored(c).contains(inside), "the drawn frame is stored with the hidden tail")
+        let handle = try XCTUnwrap(vm.tailHandlePositions(for: placement)[c.id])
+        XCTAssertEqual(handle.x, inside.x, accuracy: 1e-9, "hidden tail: handle at the stored point")
+        XCTAssertEqual(handle.y, inside.y, accuracy: 1e-9)
     }
 
     func testDecodeImageFallsBackToDataWhenFileIsMissingOrUnreadable() throws {

@@ -105,8 +105,11 @@ struct ComicPageEditorView: View {
                 }
                 ForEach(placements) { placement in
                     let slot = slots[placement.slotIndex]
+                    // Worked out once per panel: each tail depends on every balloon's text layout.
+                    let tails = vm.tailHandlePositions(for: placement)
                     ForEach(placement.balloons.sorted { $0.sortOrder < $1.sortOrder }) { balloon in
-                        balloonOverlay(balloon, placement: placement, slot: slot, scale: s)
+                        balloonOverlay(balloon, placement: placement, slot: slot, scale: s,
+                                       tail: tails[balloon.id] ?? .zero)
                     }
                     moveGrip(placement, slot: slot, scale: s)
                 }
@@ -219,13 +222,12 @@ struct ComicPageEditorView: View {
     // MARK: Balloons
 
     private func balloonOverlay(_ b: ComicBalloon, placement: ComicPanelPlacement,
-                                slot: CGRect, scale s: CGFloat) -> some View {
-        // Same layout math as the renderer, so hit targets match what is drawn.
+                                slot: CGRect, scale s: CGFloat, tail: CGPoint) -> some View {
+        // Same layout math as the renderer, so hit targets match what is drawn. `tail` is the
+        // handle position from tailHandlePositions (the tail as drawn, else the stored tail).
         let n = ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: slot.size)
         let f = slot.denormalize(n).scaled(s)
         let selected = vm.selectedBalloon?.id == b.id
-        // The handle sits on the tail as drawn; a hidden tail keeps its handle at the stored point.
-        let tail = vm.drawnTail(for: b) ?? CGPoint(x: min(max(b.tailX, 0), 1), y: min(max(b.tailY, 0), 1))
         let tailPoint = CGPoint(x: (slot.minX + tail.x * slot.width) * s, y: (slot.minY + tail.y * slot.height) * s)
 
         return ZStack(alignment: .topLeading) {

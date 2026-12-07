@@ -316,21 +316,34 @@ final class ComicLayoutViewModel: ObservableObject {
 
     /// Applies user edits to a balloon and marks it `userEdited` (never touched automatically again).
     /// `frame`/`tail` are normalized within the panel.
+    ///
+    /// Without a new tail, the tail is first stored where it is drawn, so a tail the renderer moved
+    /// below a grown balloon stays visible when the stored frame changes. A new tail dragged into
+    /// the drawn (grown) balloon also stores the drawn frame, so the tail counts as hidden there.
     func updateBalloon(_ b: ComicBalloon, frame: CGRect?, tail: CGPoint?, text: String?) {
-        keepDrawnTailOnFirstEdit(b)
-        if let frame {
-            b.x = Double(frame.minX); b.y = Double(frame.minY)
-            b.width = Double(max(frame.width, 0.05)); b.height = Double(max(frame.height, 0.04))
+        if let tail {
+            if frame == nil, let drawn = drawnFrame(for: b), drawn.contains(tail),
+               !CGRect(x: b.x, y: b.y, width: b.width, height: b.height).contains(tail) {
+                setFrame(b, drawn)
+            }
+            b.tailX = Double(tail.x); b.tailY = Double(tail.y)
+        } else {
+            keepDrawnTail(b)
         }
-        if let tail { b.tailX = Double(tail.x); b.tailY = Double(tail.y) }
+        if let frame { setFrame(b, frame) }
         if let text { b.text = text }
         b.userEdited = true
         noteChanged(b.placement?.page)
         objectWillChange.send()
     }
 
+    private func setFrame(_ b: ComicBalloon, _ frame: CGRect) {
+        b.x = Double(frame.minX); b.y = Double(frame.minY)
+        b.width = Double(max(frame.width, 0.05)); b.height = Double(max(frame.height, 0.04))
+    }
+
     func setBalloonKind(_ b: ComicBalloon, kind: BalloonKind) {
-        keepDrawnTailOnFirstEdit(b)
+        keepDrawnTail(b)
         b.kind = kind
         b.userEdited = true
         noteChanged(b.placement?.page)
@@ -425,26 +438,56 @@ final class ComicLayoutViewModel: ObservableObject {
     func renderableBalloon(_ b: ComicBalloon) -> RenderableBalloon {
         RenderableBalloon(kind: b.kind, text: b.text,
                           frame: CGRect(x: b.x, y: b.y, width: b.width, height: b.height),
-                          tail: CGPoint(x: b.tailX, y: b.tailY), autoTail: !b.userEdited)
+                          tail: CGPoint(x: b.tailX, y: b.tailY))
     }
 
-    /// The balloon's tail tip as the renderer draws it (normalized), or nil if it draws none.
-    /// Falls back to the stored tail when the balloon is not on a laid-out panel.
+    /// Size in points of the slot the placement sits in, or nil if it is not on a valid slot.
+    private func panelSize(for placement: ComicPanelPlacement) -> CGSize? {
+        guard let page = placement.page else { return nil }
+        let rects = slotRects(for: page)
+        guard placement.slotIndex >= 0, placement.slotIndex < rects.count else { return nil }
+        return rects[placement.slotIndex].size
+    }
+
+    /// The placement's balloons' tail tips as the renderer draws them (normalized), keyed by
+    /// balloon id; nil for a balloon drawn without a tail. Empty if the placement is not on a slot.
+    func drawnTails(for placement: ComicPanelPlacement) -> [UUID: CGPoint?] {
+        guard let size = panelSize(for: placement) else { return [:] }
+        let balloons = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
+        let tails = ComicPageRenderer.drawnTails(balloons.map(renderableBalloon), panelSize: size)
+        return Dictionary(uniqueKeysWithValues: zip(balloons.map(\.id), tails))
+    }
+
+    /// Where the editor puts each balloon's tail handle: on the tail as drawn, or at the stored
+    /// tail (clamped to the panel) for a balloon drawn without one.
+    func tailHandlePositions(for placement: ComicPanelPlacement) -> [UUID: CGPoint] {
+        let drawn = drawnTails(for: placement)
+        return Dictionary(uniqueKeysWithValues: placement.balloons.map { b in
+            (b.id, (drawn[b.id] ?? nil) ?? CGPoint(x: min(max(b.tailX, 0), 1), y: min(max(b.tailY, 0), 1)))
+        })
+    }
+
+    /// The balloon's tail tip as drawn, or nil if it is drawn without one. The stored tail when the
+    /// balloon is not on a laid-out panel.
     func drawnTail(for b: ComicBalloon) -> CGPoint? {
         let stored = CGPoint(x: b.tailX, y: b.tailY)
-        guard let placement = b.placement, let page = placement.page else { return stored }
-        let rects = slotRects(for: page)
-        guard placement.slotIndex >= 0, placement.slotIndex < rects.count else { return stored }
-        let balloons = placement.balloons.sorted { $0.sortOrder < $1.sortOrder }
-        guard let i = balloons.firstIndex(where: { $0.id == b.id }) else { return stored }
-        return ComicPageRenderer.drawnTails(balloons.map(renderableBalloon),
-                                            panelSize: rects[placement.slotIndex].size)[i]
+        guard let placement = b.placement else { return stored }
+        switch drawnTails(for: placement)[b.id] {
+        case .some(let tail): return tail       // drawn tail, or nil when drawn without one
+        case .none: return stored               // not on a laid-out panel
+        }
     }
 
-    /// Before a balloon's first user edit: stores the tail where it is drawn, so a tail the renderer
-    /// moved (auto tails only) stays where the user sees it once the balloon is user-edited.
-    private func keepDrawnTailOnFirstEdit(_ b: ComicBalloon) {
-        guard !b.userEdited, let drawn = drawnTail(for: b) else { return }
+    /// The balloon's frame as drawn (grown for its text), or nil if it is not on a laid-out panel.
+    private func drawnFrame(for b: ComicBalloon) -> CGRect? {
+        guard let placement = b.placement, let size = panelSize(for: placement) else { return nil }
+        return ComicPageRenderer.layoutFrame(renderableBalloon(b), panelSize: size)
+    }
+
+    /// Stores the tail where it is drawn (if it is drawn), so a tail the renderer moved below a
+    /// grown balloon stays visible when the user's edit changes the stored frame.
+    private func keepDrawnTail(_ b: ComicBalloon) {
+        guard let drawn = drawnTail(for: b) else { return }
         b.tailX = Double(drawn.x); b.tailY = Double(drawn.y)
     }
 
