@@ -214,7 +214,8 @@ nonisolated enum ComicPageRenderer {
     /// A tail inside the balloon's stored `frame` is hidden (the editor stores the drawn frame when
     /// a user drags a tail into it). A tail outside the stored frame that ends inside the drawn
     /// frame (`layoutFrame`) only because the renderer grew the balloon for its text moves to just
-    /// below the grown balloon.
+    /// outside the grown balloon on the side it was on: above it for a tail that pointed up (a
+    /// balloon near the panel bottom grows upward), else below it.
     /// If a balloon drawn later (on top) would cover the moved tip, the tip stops halfway to that
     /// balloon, or the tail is dropped when there is no room.
     static func drawnTails(_ balloons: [RenderableBalloon], panelSize: CGSize) -> [CGPoint?] {
@@ -223,12 +224,23 @@ nonisolated enum ComicPageRenderer {
             let b = balloons[i], n = layouts[i]
             var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
             guard n.contains(tail) else { return tail }
-            guard !b.frame.contains(b.tail), n.maxY < 1 else { return nil }
-            tail.y = min(n.maxY + 0.03, 1)
-            for later in layouts[(i + 1)...] where later.minX <= tail.x && tail.x <= later.maxX
-                && later.maxY > n.maxY && later.minY < tail.y {
-                guard later.minY > n.maxY + 0.01 else { return nil }
-                tail.y = (n.maxY + later.minY) / 2
+            guard !b.frame.contains(b.tail) else { return nil }
+            let laterOnTip = layouts[(i + 1)...].filter { $0.minX <= tail.x && tail.x <= $0.maxX }
+            if b.tail.y < b.frame.minY {
+                // Pointed up (a balloon clamped at the panel bottom grows upward): stay above it.
+                guard n.minY > 0 else { return nil }
+                tail.y = max(n.minY - 0.03, 0)
+                for later in laterOnTip where later.minY < n.minY && later.maxY > tail.y {
+                    guard later.maxY < n.minY - 0.01 else { return nil }
+                    tail.y = (later.maxY + n.minY) / 2
+                }
+            } else {
+                guard n.maxY < 1 else { return nil }
+                tail.y = min(n.maxY + 0.03, 1)
+                for later in laterOnTip where later.maxY > n.maxY && later.minY < tail.y {
+                    guard later.minY > n.maxY + 0.01 else { return nil }
+                    tail.y = (n.maxY + later.minY) / 2
+                }
             }
             return tail
         }

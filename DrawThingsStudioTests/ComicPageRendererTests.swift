@@ -135,6 +135,28 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertEqual(underneath.y, grown.maxY + 0.03, accuracy: 1e-9)
     }
 
+    /// A balloon at the panel bottom grows upward over a tail that points up: the tail moves just
+    /// above the grown balloon (not down to the panel edge), and stops short of a later balloon.
+    func testUpwardTailOfBottomBalloonStaysAbove() throws {
+        let b = RenderableBalloon(kind: .speech, text: longText,
+                                  frame: CGRect(x: 0.1, y: 0.85, width: 0.5, height: 0.1),
+                                  tail: CGPoint(x: 0.3, y: 0.8))
+        let grown = ComicPageRenderer.layoutFrame(b, panelSize: tailPanel)
+        XCTAssertLessThan(grown.minY, 0.8, "precondition: the clamped balloon grows up over the tail")
+        let tail = try XCTUnwrap(ComicPageRenderer.drawnTails([b], panelSize: tailPanel)[0])
+        XCTAssertEqual(tail.x, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(tail.y, grown.minY - 0.03, accuracy: 1e-9)
+
+        let above = RenderableBalloon(kind: .speech, text: "Hi",
+                                      frame: CGRect(x: 0.1, y: grown.minY - 0.22, width: 0.5, height: 0.2),
+                                      tail: CGPoint(x: 0.3, y: 0.01))
+        XCTAssertEqual(ComicPageRenderer.layoutFrame(above, panelSize: tailPanel), above.frame,
+                       "precondition: the balloon above is not grown")
+        let stopped = try XCTUnwrap(ComicPageRenderer.drawnTails([b, above], panelSize: tailPanel)[0])
+        XCTAssertEqual(stopped.y, grown.minY - 0.01, accuracy: 1e-9)
+        XCTAssertFalse(above.frame.contains(stopped))
+    }
+
     func testShortTextKeepsMaxFont() {
         XCTAssertEqual(ComicPageRenderer.fittedFontSize(text: "Hi!", in: CGSize(width: 100, height: 40)), 14)
         let balloon = RenderableBalloon(kind: .speech, text: "Hi!",

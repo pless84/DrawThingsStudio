@@ -317,17 +317,24 @@ final class ComicLayoutViewModel: ObservableObject {
     /// Applies user edits to a balloon and marks it `userEdited` (never touched automatically again).
     /// `frame`/`tail` are normalized within the panel.
     ///
-    /// Without a new tail, the tail is first stored where it is drawn, so a tail the renderer moved
-    /// below a grown balloon stays visible when the stored frame changes. A new tail dragged into
-    /// the drawn (grown) balloon also stores the drawn frame, so the tail counts as hidden there.
+    /// A new frame first stores the tail where it is drawn, so a tail the renderer moved off a grown
+    /// balloon stays visible once the stored frame changes; during an editor drag
+    /// (`beginBalloonGesture`) that happens once, at the start, not on every step. A new tail
+    /// dragged into the drawn (grown) balloon also stores the drawn frame, so the tail counts as
+    /// hidden there; during a drag this is decided against the frame the drag started with, so
+    /// passing through the balloon leaves its frame as it was. Text and kind edits leave the stored
+    /// tail alone: the renderer moves it off the balloon as the text grows and back as it shrinks.
     func updateBalloon(_ b: ComicBalloon, frame: CGRect?, tail: CGPoint?, text: String?) {
+        let gestureFrame = balloonGesture?.id == b.id ? balloonGesture?.frame : nil
         if let tail {
-            if frame == nil, let drawn = drawnFrame(for: b), drawn.contains(tail),
-               !CGRect(x: b.x, y: b.y, width: b.width, height: b.height).contains(tail) {
-                setFrame(b, drawn)
+            if frame == nil {
+                if let start = gestureFrame { storeFrame(b, start) }
+                if let drawn = drawnFrame(for: b), drawn.contains(tail), !storedFrame(b).contains(tail) {
+                    setFrame(b, drawn)
+                }
             }
             b.tailX = Double(tail.x); b.tailY = Double(tail.y)
-        } else {
+        } else if frame != nil, gestureFrame == nil {
             keepDrawnTail(b)
         }
         if let frame { setFrame(b, frame) }
@@ -337,13 +344,32 @@ final class ComicLayoutViewModel: ObservableObject {
         objectWillChange.send()
     }
 
-    private func setFrame(_ b: ComicBalloon, _ frame: CGRect) {
+    /// The balloon being dragged in the editor (move, resize or tail) and its stored frame then.
+    private var balloonGesture: (id: UUID, frame: CGRect)?
+
+    /// Starts an editor drag on the balloon: stores its tail where it is drawn, once for the drag.
+    func beginBalloonGesture(_ b: ComicBalloon) {
+        keepDrawnTail(b)
+        balloonGesture = (b.id, storedFrame(b))
+    }
+
+    func endBalloonGesture() { balloonGesture = nil }
+
+    private func storedFrame(_ b: ComicBalloon) -> CGRect {
+        CGRect(x: b.x, y: b.y, width: b.width, height: b.height)
+    }
+
+    private func storeFrame(_ b: ComicBalloon, _ frame: CGRect) {
         b.x = Double(frame.minX); b.y = Double(frame.minY)
-        b.width = Double(max(frame.width, 0.05)); b.height = Double(max(frame.height, 0.04))
+        b.width = Double(frame.width); b.height = Double(frame.height)
+    }
+
+    private func setFrame(_ b: ComicBalloon, _ frame: CGRect) {
+        storeFrame(b, CGRect(x: frame.minX, y: frame.minY,
+                             width: max(frame.width, 0.05), height: max(frame.height, 0.04)))
     }
 
     func setBalloonKind(_ b: ComicBalloon, kind: BalloonKind) {
-        keepDrawnTail(b)
         b.kind = kind
         b.userEdited = true
         noteChanged(b.placement?.page)
@@ -484,7 +510,7 @@ final class ComicLayoutViewModel: ObservableObject {
         return ComicPageRenderer.layoutFrame(renderableBalloon(b), panelSize: size)
     }
 
-    /// Stores the tail where it is drawn (if it is drawn), so a tail the renderer moved below a
+    /// Stores the tail where it is drawn (if it is drawn), so a tail the renderer moved off a
     /// grown balloon stays visible when the user's edit changes the stored frame.
     private func keepDrawnTail(_ b: ComicBalloon) {
         guard let drawn = drawnTail(for: b) else { return }
