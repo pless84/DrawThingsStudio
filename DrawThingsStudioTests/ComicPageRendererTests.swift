@@ -137,6 +137,28 @@ final class ComicPageRendererTests: XCTestCase {
 
     /// A balloon at the panel bottom grows upward over a tail that points up: the tail moves just
     /// above the grown balloon (not down to the panel edge), and stops short of a later balloon.
+    /// tailIsClear measures the tail as drawn: a thought tail's last circle reaches further than
+    /// a speech wedge's point, both beside the tip and at the panel edge.
+    func testTailIsClearUsesTheDrawnTailShape() {
+        let panel = CGSize(width: 600, height: 900)
+        let frame = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.3)
+        let tip = CGPoint(x: 0.4, y: 0.8)
+        // 5 pt right of the tip: clear of the wedge's point, inside the last thought circle (≈9.5 pt).
+        let beside = CGRect(x: (240.0 + 5) / 600, y: 0.78, width: 0.2, height: 0.04)
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip, others: [beside], panelSize: panel))
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: tip, others: [beside], panelSize: panel))
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: tip, others: [], panelSize: panel))
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip,
+                                                     others: [CGRect(x: 0.35, y: 0.75, width: 0.1, height: 0.1)],
+                                                     panelSize: panel), "a balloon over the tip")
+
+        // 3 pt from the left edge: a wedge fits, the last thought circle crosses the edge.
+        let edgeTip = CGPoint(x: 3.0 / 600, y: 0.8)
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: edgeTip, others: [], panelSize: panel))
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.thought, frame: frame, tip: edgeTip, others: [], panelSize: panel))
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.caption, frame: frame, tip: edgeTip, others: [beside], panelSize: panel))
+    }
+
     func testUpwardTailOfBottomBalloonStaysAbove() throws {
         let b = RenderableBalloon(kind: .speech, text: longText,
                                   frame: CGRect(x: 0.1, y: 0.85, width: 0.5, height: 0.1),

@@ -303,13 +303,26 @@ nonisolated enum ComicPageRenderer {
         atan2((p.y - frame.midY) / max(frame.height, 1), (p.x - frame.midX) / max(frame.width, 1))
     }
 
-    /// Bounds of the wedge tail from `frame` to `tip` (both normalized within a panel of
-    /// `panelSize`), normalized: the area a tail drawn there covers.
-    static func tailBounds(frame: CGRect, tip: CGPoint, panelSize: CGSize) -> CGRect {
+    /// Whether a `kind` balloon's tail, drawn from `frame` to `tip`, stays inside the panel and
+    /// overlaps none of `others` (all normalized within a panel of `panelSize`). Uses the shape
+    /// actually drawn: the wedge for speech and shout, the three circles for thought.
+    static func tailIsClear(_ kind: BalloonKind, frame: CGRect, tip: CGPoint, others: [CGRect],
+                            panelSize: CGSize) -> Bool {
         let w = max(panelSize.width, 1), h = max(panelSize.height, 1)
-        let f = CGRect(x: frame.minX * w, y: frame.minY * h, width: frame.width * w, height: frame.height * h)
-        let box = wedgeTail(frame: f, to: CGPoint(x: tip.x * w, y: tip.y * h)).boundingBoxOfPath
-        return CGRect(x: box.minX / w, y: box.minY / h, width: box.width / w, height: box.height / h)
+        func points(_ r: CGRect) -> CGRect { CGRect(x: r.minX * w, y: r.minY * h, width: r.width * w, height: r.height * h) }
+        let f = points(frame), t = CGPoint(x: tip.x * w, y: tip.y * h)
+        let tail: CGPath
+        switch kind {
+        case .caption: return true                       // captions carry no tail
+        case .speech: tail = wedgeTail(frame: f, to: t)
+        case .shout: tail = wedgeTail(frame: f, to: t, baseScale: 0.75)
+        case .thought:
+            let circles = CGMutablePath()
+            thoughtTailCircles(frame: f, to: t).forEach { circles.addEllipse(in: $0) }
+            tail = circles
+        }
+        guard CGRect(x: 0, y: 0, width: w, height: h).contains(tail.boundingBoxOfPath) else { return false }
+        return !others.contains { tail.intersects(CGPath(rect: points($0), transform: nil)) }
     }
 
     /// Triangular tail whose base sits on the balloon edge nearest the tail point.

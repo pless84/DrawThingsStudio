@@ -393,23 +393,31 @@ final class ComicLayoutViewModel: ObservableObject {
         balloonGesture = nil
     }
 
-    /// Moves a dropped tail along with the balloon's new `frame`, only when the moved tail's tip is
-    /// strictly inside the panel (off its borders) and the tail as drawn
-    /// touches no other balloon (so a resize or a nudge, which leave it where it had no room,
-    /// doesn't move it); otherwise the tail goes back to where it was stored when the drag
-    /// started, and the renderer decides whether it has room.
+    /// Moves a dropped tail along with the balloon's new `frame` when the tail has room there: its
+    /// tip strictly inside the panel (off the borders) and the tail as drawn inside the panel and
+    /// clear of every other balloon. Without room (a resize or a nudge leaves it where it had
+    /// none), the tail stays where it was stored when the drag started if the balloon as drawn
+    /// still covers that point (the renderer moves it off the balloon or leaves it out, as
+    /// before the drag); otherwise it is hidden inside the balloon, instead of being drawn as a
+    /// long spike back to that point.
     private func carryDroppedTail(_ b: ComicBalloon, _ dropped: DroppedTail, to frame: CGRect) {
         let dx = frame.minX - dropped.drawnFrame.minX, dy = frame.minY - dropped.drawnFrame.minY
         let tail = CGPoint(x: dropped.tail.x + dx, y: dropped.tail.y + dy)
+        let own = drawnFrame(for: b)
         var carried = tail.x > 0 && tail.x < 1 && tail.y > 0 && tail.y < 1
-        if carried, let placement = b.placement, let size = panelSize(for: placement),
-           let own = drawnFrame(for: b) {
-            let covered = ComicPageRenderer.tailBounds(frame: own, tip: tail, panelSize: size)
-            carried = placement.balloons.allSatisfy { other in
-                other.id == b.id || !(drawnFrame(for: other)?.intersects(covered) ?? false)
-            }
+        if carried, let own, let placement = b.placement, let size = panelSize(for: placement) {
+            let others = placement.balloons.filter { $0.id != b.id }.compactMap { drawnFrame(for: $0) }
+            carried = ComicPageRenderer.tailIsClear(b.kind, frame: own, tip: tail, others: others, panelSize: size)
         }
-        let kept = carried ? tail : dropped.stored
+        let kept: CGPoint
+        if carried {
+            kept = tail
+        } else if let own, own.contains(dropped.stored) {
+            kept = dropped.stored
+        } else {
+            let stored = storedFrame(b)
+            kept = CGPoint(x: stored.midX, y: stored.midY)
+        }
         b.tailX = Double(kept.x); b.tailY = Double(kept.y)
     }
 

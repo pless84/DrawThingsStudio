@@ -423,6 +423,11 @@ final class ComicLayoutViewModelTests: XCTestCase {
             XCTAssertEqual(b.tailX, 0.35, accuracy: 1e-9, message)
             XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9, message)
         }
+        func assertHidden(_ message: String) {
+            XCTAssertNil(vm.drawnTail(for: b), message)
+            XCTAssertTrue(CGRect(x: b.x, y: b.y, width: b.width, height: b.height)
+                .contains(CGPoint(x: b.tailX, y: b.tailY)), message + " (inside the balloon, no spike)")
+        }
 
         let g5 = vm.beginBalloonGesture(b)                       // resize: the origin stays put
         vm.updateBalloon(b, frame: CGRect(x: n.minX, y: n.minY, width: n.width - 0.05, height: n.height),
@@ -443,7 +448,7 @@ final class ComicLayoutViewModelTests: XCTestCase {
         let g7 = vm.beginBalloonGesture(b)
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: -0.3), tail: nil, text: nil)
         vm.endBalloonGesture(g7)
-        assertStored("the tail isn't moved under another balloon")
+        assertHidden("the tail isn't moved under another balloon")
 
         reset()                                         // control: with room, the tail does move
         let g8 = vm.beginBalloonGesture(b)
@@ -487,8 +492,9 @@ final class ComicLayoutViewModelTests: XCTestCase {
         vm.updateBalloon(b, frame: CGRect(x: 0, y: n.minY - 0.3, width: n.width, height: n.height),
                          tail: nil, text: nil)
         vm.endBalloonGesture(g1)
-        XCTAssertEqual(b.tailX, 0.1, accuracy: 1e-9, "a tip on the panel border isn't carried")
-        XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9)
+        XCTAssertNil(vm.drawnTail(for: b), "a tip on the panel border isn't carried")
+        XCTAssertTrue(CGRect(x: b.x, y: b.y, width: b.width, height: b.height).contains(CGPoint(x: b.tailX, y: b.tailY)),
+                      "it is hidden inside the moved balloon, not drawn back to its old point")
 
         // Only the drag's own token ends it: after a stale end the move still carries the tail.
         reset()
@@ -511,12 +517,14 @@ final class ComicLayoutViewModelTests: XCTestCase {
                          tail: CGPoint(x: 0.95, y: 0.05), text: "Hi")
         let sideFrame = ComicPageRenderer.layoutFrame(vm.renderableBalloon(side), panelSize: panel)
         XCTAssertFalse(sideFrame.contains(tip), "precondition: the tip is clear of the side balloon")
-        XCTAssertTrue(sideFrame.intersects(ComicPageRenderer.tailBounds(frame: moved, tip: tip, panelSize: panel)),
-                      "precondition: the tail as drawn reaches under it")
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: moved, tip: tip, others: [sideFrame], panelSize: panel),
+                       "precondition: the tail as drawn reaches under it")
         let g3 = vm.beginBalloonGesture(b)
         vm.updateBalloon(b, frame: moved, tail: nil, text: nil)
         vm.endBalloonGesture(g3)
-        XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9, "the tail isn't carried under the side balloon")
+        XCTAssertNil(vm.drawnTail(for: b), "the tail isn't carried under the side balloon")
+        XCTAssertTrue(CGRect(x: b.x, y: b.y, width: b.width, height: b.height).contains(CGPoint(x: b.tailX, y: b.tailY)),
+                      "it is hidden inside the moved balloon, not drawn back to its old point")
     }
 
     /// A drag's start is reused only by the same drag (same owner and start location), so one left
@@ -527,10 +535,12 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertTrue(first.isNew)
         let same = ComicDragStart.resolve(first.drag, owner: a, location: CGPoint(x: 1, y: 2)) { 2 }
         XCTAssertFalse(same.isNew)
+        XCTAssertEqual(same.drag.id, first.drag.id, "the drag keeps its id (the balloon gesture's token)")
         XCTAssertEqual(same.drag.value, 1)
         let moved = ComicDragStart.resolve(first.drag, owner: a, location: CGPoint(x: 5, y: 2)) { 3 }
         XCTAssertTrue(moved.isNew)
         XCTAssertEqual(moved.drag.value, 3)
+        XCTAssertNotEqual(moved.drag.id, first.drag.id, "a new drag gets a new id")
         let other = ComicDragStart.resolve(first.drag, owner: b, location: CGPoint(x: 1, y: 2)) { 4 }
         XCTAssertTrue(other.isNew)
         XCTAssertEqual(other.drag.value, 4)
