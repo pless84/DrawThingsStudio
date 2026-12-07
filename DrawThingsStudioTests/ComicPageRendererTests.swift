@@ -201,7 +201,7 @@ final class ComicPageRendererTests: XCTestCase {
 
     /// The tail is tested against what later balloons draw, not their frames: a wedge past the
     /// corner of a speech, shout or thought balloon's frame is clear of it, not of a caption's box.
-    func testTailIsClearUsesTheOtherBalloonsOutlines() {
+    func testTailIsClearUsesTheOtherBalloonsOutlines() throws {
         let panel = CGSize(width: 600, height: 900)
         let frame = CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1)
         let tip = CGPoint(x: 0.3, y: 0.35)
@@ -216,11 +216,29 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: frame, tip: tip,
                                                      others: [(.speech, CGRect(x: 0.25, y: 0.3, width: 0.1, height: 0.1))],
                                                      panelSize: panel), "an ellipse over the tip")
+
+        // A cloud is fuller than an ellipse toward its frame's corners: a tip there, outside the
+        // inscribed ellipse but inside the cloud, is covered by a thought balloon, not a speech one.
+        let cloud = CGRect(x: 0.5, y: 0.5, width: 0.25, height: 1.0 / 6)          // 150 pt square
+        let w = panel.width, h = panel.height
+        let pts = CGRect(x: cloud.minX * w, y: cloud.minY * h, width: cloud.width * w, height: cloud.height * h)
+        let hull = ComicPageRenderer.cloudHull(frame: pts)
+        let corner = try XCTUnwrap(stride(from: 0.71, through: 0.99, by: 0.005).map { k in
+            CGPoint(x: pts.midX - k * pts.width / 2, y: pts.midY - k * pts.height / 2)
+        }.first { hull.contains($0) && hypot(($0.x - pts.midX) / (pts.width / 2), ($0.y - pts.midY) / (pts.height / 2)) > 1.02 },
+            "precondition: a point in the cloud's corner bulge")
+        let cornerTip = CGPoint(x: corner.x / w, y: corner.y / h)
+        let above = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1)                  // up and left: the wedge comes in on the diagonal
+        XCTAssertTrue(ComicPageRenderer.tailIsClear(.speech, frame: above, tip: cornerTip, others: [(.speech, cloud)],
+                                                    panelSize: panel), "clear of a speech ellipse")
+        XCTAssertFalse(ComicPageRenderer.tailIsClear(.speech, frame: above, tip: cornerTip, others: [(.thought, cloud)],
+                                                     panelSize: panel), "covered by the cloud")
     }
 
     /// A thought cloud stays inside its frame, however wide, flat or tall: its bumps overlap all
     /// the way round and stay within `cloudBumpLimit`, and the text area's corners (the same as
-    /// for speech) are inside the cloud. Thin strips and tiny frames get a plain ellipse.
+    /// for speech) are inside the cloud. A thin strip keeps its scallops with bigger bumps; only
+    /// a hairline or a tiny frame gets a plain ellipse.
     func testCloudStaysInsideItsFrameAndHoldsItsText() {
         var shapes: [CGSize] = [CGSize(width: 150, height: 150), CGSize(width: 360, height: 48),
                                 CGSize(width: 60, height: 220), CGSize(width: 200, height: 120),
@@ -255,8 +273,20 @@ final class ComicPageRendererTests: XCTestCase {
         }
         XCTAssertGreaterThan(clouds, 20, "precondition: most shapes get a scalloped cloud")
 
-        for size in [CGSize(width: 600, height: 6), CGSize(width: 540, height: 18), CGSize(width: 1, height: 1),
-                     CGSize(width: 0, height: 40)] {
+        for size in [CGSize(width: 540, height: 18), CGSize(width: 900, height: 20)] {   // past the limit at r = h / 5
+            let frame = CGRect(origin: .zero, size: size)
+            let (_, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            XCTAssertFalse(bumps.isEmpty, "\(size): still a cloud")
+            XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
+            XCTAssertGreaterThan(bumps[0].width / 2, size.height * 0.2, "\(size): bigger bumps")
+            for bump in bumps {
+                XCTAssertTrue(frame.insetBy(dx: -1e-6, dy: -1e-6).contains(bump), "\(size): \(bump) leaves the frame")
+            }
+            for (a, b) in zip(bumps, bumps.dropFirst() + bumps.prefix(1)) {
+                XCTAssertLessThan(hypot(a.midX - b.midX, a.midY - b.midY), a.width, "\(size): neighbouring bumps overlap")
+            }
+        }
+        for size in [CGSize(width: 600, height: 6), CGSize(width: 1, height: 1), CGSize(width: 0, height: 40)] {
             let frame = CGRect(origin: .zero, size: size)
             let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
             XCTAssertTrue(bumps.isEmpty, "\(size): a plain ellipse")
@@ -268,6 +298,66 @@ final class ComicPageRendererTests: XCTestCase {
                                    balloons: [RenderableBalloon(kind: .thought, text: "", frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.01),
                                                                 tail: CGPoint(x: 0.5, y: 0.9))])
         XCTAssertNotNil(ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 600, height: 300), panels: [thin]), scale: 1))
+    }
+
+    /// The cloud as drawn (body and bumps merged) is filled everywhere it should be: in the body,
+    /// where a bump overlaps the body (no holes from the merge), in a bump's outer half and between
+    /// two bumps; and not past the bumps. The hull used for overlap tests contains every bump.
+    func testDrawnCloudIsFilledWithoutHoles() throws {
+        let blue = solidImage(width: 100, height: 100, r: 0, g: 0, b: 1)
+        let frame = CGRect(x: 30, y: 30, width: 240, height: 150)          // in points; the slot is at the origin
+        let balloon = RenderableBalloon(kind: .thought, text: "",
+                                        frame: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.5), tail: CGPoint(x: 0.5, y: 0.35))
+        let panel = RenderablePanel(slot: CGRect(x: 0, y: 0, width: 300, height: 300), image: blue, cropZoom: 1,
+                                    cropOffset: .zero, balloons: [balloon])
+        let img = try XCTUnwrap(ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 300, height: 300),
+                                                                             panels: [panel]), scale: 1))
+        let (_, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+        let r = try XCTUnwrap(bumps.first).width / 2
+        func isWhite(_ p: CGPoint) -> Bool {
+            let c = pixel(img, x: Int(p.x.rounded()), y: Int(p.y.rounded()))
+            return c.r > 0.9 && c.g > 0.9 && c.b > 0.9
+        }
+        XCTAssertTrue(isWhite(CGPoint(x: frame.midX, y: frame.midY)), "body")
+        for bump in bumps.enumerated().filter({ $0.offset % 4 == 0 }).map(\.element) {
+            let c = CGPoint(x: bump.midX, y: bump.midY)
+            let dx = c.x - frame.midX, dy = c.y - frame.midY, len = hypot(dx, dy)
+            XCTAssertTrue(isWhite(c), "where bump \(c) overlaps the body")
+            XCTAssertTrue(isWhite(CGPoint(x: c.x + dx / len * r * 0.5, y: c.y + dy / len * r * 0.5)), "bump \(c)'s outer half")
+            XCTAssertFalse(isWhite(CGPoint(x: c.x + dx / len * r * 1.6, y: c.y + dy / len * r * 1.6)), "past bump \(c)")
+        }
+        for (a, b) in zip(bumps, bumps.dropFirst()) {
+            XCTAssertTrue(isWhite(CGPoint(x: (a.midX + b.midX) / 2, y: (a.midY + b.midY) / 2)), "between two bumps")
+        }
+        let hull = ComicPageRenderer.cloudHull(frame: frame)
+        for bump in bumps {
+            for k in 0..<8 {
+                let t = CGFloat(k) / 8 * 2 * .pi
+                XCTAssertTrue(hull.contains(CGPoint(x: bump.midX + cos(t) * r * 0.98, y: bump.midY + sin(t) * r * 0.98)),
+                              "the hull contains bump \(bump)")
+            }
+        }
+    }
+
+    /// A thought tail's bubbles start at the cloud's edge, not inside it: toward a corner, the
+    /// first bubble is clear of the cloud.
+    func testThoughtTailStartsAtTheCloudsEdge() throws {
+        let frame = CGRect(x: 100, y: 100, width: 150, height: 150)                 // a 150 pt square cloud
+        let tip = CGPoint(x: frame.maxX + 40, y: frame.maxY + 40)                    // 40 pt past its corner
+        let hull = ComicPageRenderer.cloudHull(frame: frame)
+        let first = ComicPageRenderer.thoughtTailCircles(frame: frame, to: tip)[0]
+        XCTAssertFalse(hull.contains(CGPoint(x: first.midX, y: first.midY)), "the first bubble's centre is outside the cloud")
+        // The cloud's edge on the diagonal (where the hull ends), past the inscribed ellipse.
+        let reach = try XCTUnwrap(stride(from: 0.0, through: 120, by: 0.05).first { d in
+            !hull.contains(CGPoint(x: frame.midX + d / 2.squareRoot(), y: frame.midY + d / 2.squareRoot()))
+        })
+        XCTAssertGreaterThan(reach, 75 + 3, "precondition: the cloud reaches past the inscribed circle")
+        let tipDistance = hypot(tip.x - frame.midX, tip.y - frame.midY)
+        XCTAssertEqual(hypot(first.midX - frame.midX, first.midY - frame.midY), reach + (tipDistance - reach) / 3,
+                       accuracy: 0.5, "a third of the way from the cloud's edge to the tip")
+        // Straight down, the bubbles start at the bottom bumps' reach (the frame's edge).
+        let below = ComicPageRenderer.thoughtTailCircles(frame: frame, to: CGPoint(x: frame.midX, y: frame.maxY + 90))
+        XCTAssertEqual(below[0].midY, frame.maxY + 30, accuracy: 1e-6, "a third of the way from the frame's edge")
     }
 
     /// Auto-layout's tails are all drawn: none is left out for running under a later balloon or

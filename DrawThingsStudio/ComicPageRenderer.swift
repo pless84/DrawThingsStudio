@@ -356,17 +356,13 @@ nonisolated enum ComicPageRenderer {
     }
 
     /// A balloon's outline as drawn in `frame`, without its tail, for overlap tests: the cloud as
-    /// its body and bumps (not unioned; filled, the result is the same).
+    /// one polygon around its bumps (`cloudHull`), so a test costs one simple path.
     private static func outline(_ kind: BalloonKind, frame: CGRect) -> CGPath {
         switch kind {
         case .speech: return CGPath(ellipseIn: frame, transform: nil)
         case .shout: return burstPath(frame: frame)
         case .caption: return CGPath(rect: frame, transform: nil)
-        case .thought:
-            let parts = cloudParts(frame: frame), path = CGMutablePath()
-            path.addPath(parts.body)
-            parts.bumps.forEach { path.addEllipse(in: $0) }
-            return path
+        case .thought: return cloudHull(frame: frame)
         }
     }
 
@@ -407,37 +403,60 @@ nonisolated enum ComicPageRenderer {
         return path.normalized()
     }
 
-    /// Most bumps a cloud gets; a frame that would need more (a thin strip) is drawn as a plain
-    /// ellipse.
+    /// Most bumps a cloud gets; a frame that would need more (a thin strip) gets bigger bumps
+    /// spaced further apart instead.
     static let cloudBumpLimit = 160
 
-    /// The cloud's body and the circles of its bumps, all inside `frame`. The bumps share one
-    /// radius r (a fifth of the frame's smaller side) and sit on the body's edge: a superellipse
-    /// (|x/A|^3.5 + |y/B|^3.5 = 1, A and B the half sides less r), fuller than an ellipse towards
-    /// the frame's corners, so the scallops' valleys stay outside the text area
-    /// (`textRect`, as for speech) while the bumps stay inside the frame. They are spaced evenly
-    /// along the edge (by length, not angle), close enough to overlap: at least 8. A frame too
-    /// small for bumps, or needing more than `cloudBumpLimit`, gets a plain ellipse.
+    /// The cloud's bump radius r, and its body's edge as a closed polyline (first point repeated
+    /// last) with the length run up to each point; nil for a frame drawn as a plain ellipse.
+    /// The body is a superellipse (|x/A|^3.5 + |y/B|^3.5 = 1, A and B the half sides less r).
+    /// r is a fifth of the frame's smaller side; a frame that would need more than
+    /// `cloudBumpLimit` bumps at that size gets bumps big enough for the limit (up to 0.45 of the
+    /// smaller side). Too small for bumps, or too thin even then, it is a plain ellipse.
+    private static func cloudGeometry(frame: CGRect) -> (r: CGFloat, points: [CGPoint], lengths: [CGFloat])? {
+        func edge(_ r: CGFloat) -> (points: [CGPoint], lengths: [CGFloat])? {
+            let a = frame.width / 2 - r, b = frame.height / 2 - r
+            guard a > 0, b > 0 else { return nil }
+            let e: CGFloat = 2 / 3.5, samples = 360
+            let points = (0...samples).map { i -> CGPoint in
+                let t = CGFloat(i) / CGFloat(samples) * 2 * .pi, c = cos(t), s = sin(t)
+                return CGPoint(x: frame.midX + a * CGFloat(signOf: c, magnitudeOf: pow(abs(c), e)),
+                               y: frame.midY + b * CGFloat(signOf: s, magnitudeOf: pow(abs(s), e)))
+            }
+            var lengths: [CGFloat] = [0]
+            for i in 1...samples {
+                lengths.append(lengths[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
+            }
+            return (points, lengths)
+        }
+        let side = min(frame.width, frame.height)
+        var r = side * 0.2
+        guard r >= 0.5, var e = edge(r) else { return nil }
+        if bumpCount(e.lengths.last ?? 0, r) > cloudBumpLimit {
+            r = min(0.6 * (e.lengths.last ?? 0) / CGFloat(cloudBumpLimit), side * 0.45)
+            guard let wider = edge(r), bumpCount(wider.lengths.last ?? 0, r) <= cloudBumpLimit else { return nil }
+            e = wider
+        }
+        return (r, e.points, e.lengths)
+    }
+
+    /// Bumps of radius r along an edge of length `perimeter`: spaced at most r / 0.6 (so they
+    /// overlap), at least 8.
+    private static func bumpCount(_ perimeter: CGFloat, _ r: CGFloat) -> Int {
+        max(8, Int((perimeter / (r / 0.6)).rounded(.up)))
+    }
+
+    /// The cloud's body and the circles of its bumps, all inside `frame` (see `cloudGeometry`):
+    /// the bumps sit on the body's edge, fuller than an ellipse towards the frame's corners, so
+    /// the scallops' valleys stay outside the text area (`textRect`, as for speech). They are
+    /// spaced evenly along the edge (by length, not angle), close enough to overlap, at least 8
+    /// and at most `cloudBumpLimit`. A frame with no cloud gets a plain ellipse and no bumps.
     static func cloudParts(frame: CGRect) -> (body: CGPath, bumps: [CGRect]) {
-        let plain = (body: CGPath(ellipseIn: frame, transform: nil), bumps: [CGRect]())
-        let r = min(frame.width, frame.height) * 0.2
-        let a = frame.width / 2 - r, b = frame.height / 2 - r
-        guard r >= 0.5, a > 0, b > 0 else { return plain }
-        let e: CGFloat = 2 / 3.5
-        // The body's edge as a polyline, with the length run up to each sample.
-        let samples = 360
-        let points = (0...samples).map { i -> CGPoint in
-            let t = CGFloat(i) / CGFloat(samples) * 2 * .pi, c = cos(t), s = sin(t)
-            return CGPoint(x: frame.midX + a * CGFloat(signOf: c, magnitudeOf: pow(abs(c), e)),
-                           y: frame.midY + b * CGFloat(signOf: s, magnitudeOf: pow(abs(s), e)))
+        guard let (r, points, lengths) = cloudGeometry(frame: frame) else {
+            return (CGPath(ellipseIn: frame, transform: nil), [])
         }
-        var lengths: [CGFloat] = [0]
-        for i in 1...samples {
-            lengths.append(lengths[i - 1] + hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y))
-        }
-        let perimeter = lengths[samples]
-        let count = max(8, Int((perimeter / (r / 0.6)).rounded(.up)))
-        guard count <= cloudBumpLimit else { return plain }
+        let samples = points.count - 1, perimeter = lengths[samples]
+        let count = bumpCount(perimeter, r)
         var bumps: [CGRect] = []
         var j = 1
         for k in 0..<count {
@@ -455,9 +474,41 @@ nonisolated enum ComicPageRenderer {
         return (body, bumps)
     }
 
-    /// Thought tail: 3 shrinking circles from the balloon edge toward the tail point.
-    private static func thoughtTailCircles(frame: CGRect, to tip: CGPoint) -> [CGRect] {
-        let start = ellipsePoint(frame, angle(from: frame, to: tip))
+    /// One polygon around the whole cloud: the body's edge pushed out by r (the bumps' outer
+    /// envelope; the body is convex). For a plain-ellipse cloud, the ellipse.
+    static func cloudHull(frame: CGRect) -> CGPath {
+        guard let (r, points, _) = cloudGeometry(frame: frame) else { return CGPath(ellipseIn: frame, transform: nil) }
+        let n = points.count - 1
+        let hull = (0..<n).map { i -> CGPoint in
+            let prev = points[(i + n - 1) % n], next = points[(i + 1) % n], p = points[i]
+            var nx = next.y - prev.y, ny = prev.x - next.x
+            let len = max(hypot(nx, ny), .ulpOfOne)
+            nx /= len; ny /= len
+            if nx * (p.x - frame.midX) + ny * (p.y - frame.midY) < 0 { nx = -nx; ny = -ny }
+            return CGPoint(x: p.x + r * nx, y: p.y + r * ny)
+        }
+        let path = CGMutablePath()
+        path.addLines(between: hull)
+        path.closeSubpath()
+        return path
+    }
+
+    /// Where a thought tail leaves the cloud toward `tip`: on the ray from the frame's centre, r
+    /// past the body's edge (the bumps' outer reach). The inscribed ellipse for a plain cloud.
+    private static func cloudEdge(frame: CGRect, toward tip: CGPoint) -> CGPoint {
+        let dx = tip.x - frame.midX, dy = tip.y - frame.midY, len = hypot(dx, dy)
+        guard len > 0, let (r, points, _) = cloudGeometry(frame: frame) else {
+            return ellipsePoint(frame, angle(from: frame, to: tip))
+        }
+        let a = points[0].x - frame.midX, b = frame.height / 2 - r          // points[0] is at t = 0
+        let ux = dx / len, uy = dy / len
+        let d = 1 / pow(pow(abs(ux) / a, 3.5) + pow(abs(uy) / b, 3.5), 1 / 3.5) + r
+        return CGPoint(x: frame.midX + ux * d, y: frame.midY + uy * d)
+    }
+
+    /// Thought tail: 3 shrinking circles from the cloud's edge toward the tail point.
+    static func thoughtTailCircles(frame: CGRect, to tip: CGPoint) -> [CGRect] {
+        let start = cloudEdge(frame: frame, toward: tip)
         let base = max(3, min(frame.width, frame.height) * 0.09)
         return (1...3).map { i in
             let f = CGFloat(i) / 3
