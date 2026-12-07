@@ -129,7 +129,9 @@ final class ImageGenerationViewModel: ObservableObject {
 
         guard !isGenerating else { return }
 
-        guard passesLocalModelCheck([(config.model, "model"), (config.refinerModel, "refiner model")]) else { return }
+        guard passesLocalModelCheck(LocalModelCheck.sentModels(
+            model: config.model, refinerModel: config.refinerModel, sendsRefiner: sendsRefiner
+        )) else { return }
 
         // Build base config shared by all jobs
         var baseConfig = config
@@ -347,8 +349,11 @@ final class ImageGenerationViewModel: ObservableObject {
         guard !isGenerating else { return }
         syncCurrentStepState()
         let stepModels = steps.enumerated().flatMap { index, step in
-            [(step.config.model, "Step \(index + 1) model"),
-             (step.config.refinerModel, "Step \(index + 1) refiner model")]
+            LocalModelCheck.sentModels(
+                model: step.config.model, refinerModel: step.config.refinerModel,
+                sendsRefiner: sendsRefiner,
+                modelRole: "Step \(index + 1) model", refinerRole: "Step \(index + 1) refiner model"
+            )
         }
         guard passesLocalModelCheck(stepModels) else { return }
         errorMessage = nil
@@ -479,6 +484,11 @@ final class ImageGenerationViewModel: ObservableObject {
     /// Checks each model against Draw Things' local model files. Sets `errorMessage`
     /// and returns false when one is not installed; otherwise sets `modelWarning`
     /// for models that can't be checked and returns true.
+    /// Only the gRPC transport sends a refiner model; the HTTP API has no refiner field.
+    private var sendsRefiner: Bool {
+        AppSettings.shared.drawThingsTransportType == .grpc
+    }
+
     private func passesLocalModelCheck(_ models: [(model: String, role: String)]) -> Bool {
         let result = LocalModelCheck.evaluate(
             models, localFilenames: DrawThingsAssetManager.shared.localModelFilenames

@@ -674,7 +674,7 @@ struct ModelSelectorView: View {
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 8)
                                     } else {
-                                        let local = localFilenames
+                                        let local = LocalModelCheck.knownLocalFilenames(localModels)
                                         let installed = filteredModels.filter { !isCloudOnly($0, local: local) }
                                         let cloud = filteredModels.filter { isCloudOnly($0, local: local) }
                                         if local != nil && !installed.isEmpty {

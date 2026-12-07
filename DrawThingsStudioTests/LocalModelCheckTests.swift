@@ -74,6 +74,40 @@ final class LocalModelCheckTests: XCTestCase {
         XCTAssertTrue(result.warnings[1].contains("refiner model “b.ckpt”"))
     }
 
+    func testBlockingErrorSuggestsRefreshing() {
+        let error = LocalModelCheck.notInstalled(model: "new.ckpt").blockingError()
+        XCTAssertTrue(error?.contains("refresh the model list") == true)
+    }
+
+    func testSentModelsIncludeTheRefinerOnlyWhenItIsSent() {
+        let grpc = LocalModelCheck.sentModels(model: "m", refinerModel: "r", sendsRefiner: true)
+        XCTAssertEqual(grpc.map(\.model), ["m", "r"])
+        XCTAssertEqual(grpc.map(\.role), ["model", "refiner model"])
+
+        let http = LocalModelCheck.sentModels(
+            model: "m", refinerModel: "r", sendsRefiner: false, modelRole: "Step 1 model"
+        )
+        XCTAssertEqual(http.map(\.model), ["m"])
+        XCTAssertEqual(http.map(\.role), ["Step 1 model"])
+    }
+
+    func testRefinerNotSentDoesNotBlock() {
+        let result = LocalModelCheck.evaluate(
+            LocalModelCheck.sentModels(model: "z_image_turbo_1.0_q8p.ckpt", refinerModel: "cloud-name", sendsRefiner: false),
+            localFilenames: local
+        )
+        XCTAssertNil(result.error)
+    }
+
+    func testPickerMarksNothingWhenTheLocalListIsUnknown() {
+        XCTAssertNil(LocalModelCheck.knownLocalFilenames(nil))
+        XCTAssertNil(LocalModelCheck.knownLocalFilenames([]))
+        XCTAssertEqual(
+            LocalModelCheck.knownLocalFilenames([DrawThingsModel(filename: "a.ckpt")]),
+            ["a.ckpt"]
+        )
+    }
+
     func testMatchIsCaseSensitive() {
         // Draw Things looks files up by exact name.
         XCTAssertEqual(

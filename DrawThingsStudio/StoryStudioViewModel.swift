@@ -66,6 +66,8 @@ final class StoryStudioViewModel: ObservableObject {
 
     /// Internal (not private) so unit tests can inject a fake provider.
     var client: (any DrawThingsProvider)?
+    /// Filenames of Draw Things' local models (empty = unknown). Injectable for unit tests.
+    var localModelFilenames: () -> Set<String> = { DrawThingsAssetManager.shared.localModelFilenames }
     private var generationTask: Task<Void, Never>?
     /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
     /// still finish later; only the run whose token is current may write the trailing state.
@@ -398,25 +400,31 @@ final class StoryStudioViewModel: ObservableObject {
         scene.modelContext != nil && !scene.isDeleted
     }
 
-    /// Generates one image for `scene` and appends it as a variant.
-    /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
-    /// Throws on connection/generation failure; callers own error presentation.
-    /// `runID` (from generateScene/runBatch) stops a stale run from writing progress.
-    /// Checks the project model against Draw Things' local model files. Sets `errorMessage`
-    /// and returns false when it is not installed; otherwise sets `modelWarning` when the
-    /// model can't be checked and returns true.
+    /// Checks the project model, and the refiner model when the transport sends it, against
+    /// Draw Things' local model files. Sets `errorMessage` and returns false when one is not
+    /// installed; otherwise sets `modelWarning` for models that can't be checked and returns true.
     private func passesLocalModelCheck(_ project: StoryProject) -> Bool {
-        let check = DrawThingsAssetManager.shared.checkLocalModel(project.baseModelName)
-        if let error = check.blockingError(role: "project model") {
-            errorMessage = error + " (Project settings → Model)"
+        let transport = client?.transport ?? AppSettings.shared.drawThingsTransportType
+        let models = LocalModelCheck.sentModels(
+            model: project.baseModelName, refinerModel: project.baseRefinerModel ?? "",
+            sendsRefiner: transport == .grpc,
+            modelRole: "project model", refinerRole: "project refiner model"
+        )
+        let result = LocalModelCheck.evaluate(models, localFilenames: localModelFilenames())
+        if let error = result.error {
+            errorMessage = error + " (Project settings)"
             statusMessage = nil
             modelWarning = nil
             return false
         }
-        modelWarning = check.warning(role: "project model")
+        modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
         return true
     }
 
+    /// Generates one image for `scene` and appends it as a variant.
+    /// `promptOverride` replaces the assembled positive prompt (nil = use assembled prompt).
+    /// Throws on connection/generation failure; callers own error presentation.
+    /// `runID` (from generateScene/runBatch) stops a stale run from writing progress.
     func generate(scene: StoryScene, project: StoryProject, promptOverride: String?,
                   runID: UUID? = nil) async throws {
         let isCurrent: () -> Bool = { [weak self] in

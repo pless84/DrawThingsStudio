@@ -53,14 +53,58 @@ final class DrawThingsAssetManager: ObservableObject {
 
     // MARK: - Initialization
 
-    private init() {}
+    /// The Draw Things endpoint (transport, host, port) currently configured in settings.
+    private(set) var currentEndpoint = ""
+    /// The endpoint `models` was fetched from; nil when no local list is loaded.
+    private var modelsEndpoint: String?
+    private var settingsObserver: AnyCancellable?
+
+    private init() {
+        let settings = AppSettings.shared
+        settingsObserver = settings.$drawThingsTransport
+            .combineLatest(settings.$drawThingsHost, settings.$drawThingsHTTPPort, settings.$drawThingsGRPCPort)
+            .sink { [weak self] transport, host, httpPort, grpcPort in
+                MainActor.assumeIsolated {
+                    self?.endpointDidChange(to: Self.endpointKey(
+                        transport: transport, host: host, httpPort: httpPort, grpcPort: grpcPort
+                    ))
+                }
+            }
+    }
+
+    /// Identifies a Draw Things endpoint, so a model list is only used for the endpoint it came from.
+    static func endpointKey(transport: String, host: String, httpPort: Int, grpcPort: Int) -> String {
+        let isGRPC = DrawThingsTransport(rawValue: transport) == .grpc
+        return "\(isGRPC ? "grpc" : "http")://\(host):\(isGRPC ? grpcPort : httpPort)"
+    }
+
+    /// Called when the Draw Things endpoint in settings changes. Drops a local model list
+    /// fetched from another endpoint, so it is never used to check models for this one.
+    func endpointDidChange(to endpoint: String) {
+        currentEndpoint = endpoint
+        if let modelsEndpoint, modelsEndpoint != endpoint {
+            setLocalModels([], from: nil)
+        }
+    }
+
+    private func setLocalModels(_ newModels: [DrawThingsModel], from endpoint: String?) {
+        models = newModels
+        modelsEndpoint = newModels.isEmpty ? nil : endpoint
+        updateAllModels()
+    }
 
     // MARK: - Fetch Assets
 
     /// Fetch all available assets from Draw Things using the configured transport
     func fetchAssets() async {
-        let client = AppSettings.shared.createDrawThingsClient()
+        await fetchAssets(using: AppSettings.shared.createDrawThingsClient(), endpoint: currentEndpoint)
+    }
 
+    /// Fetches assets from `client`, which talks to `endpoint`. The local model list is
+    /// replaced on success and cleared when Draw Things can't be reached or sends no list,
+    /// so a stale list never blocks a model. A list from an endpoint that is no longer
+    /// the configured one (settings changed during the fetch) is not kept.
+    func fetchAssets(using client: any DrawThingsProvider, endpoint: String) async {
         isLoading = true
         lastError = nil
 
@@ -68,6 +112,7 @@ final class DrawThingsAssetManager: ObservableObject {
         let connected = await client.checkConnection()
         guard connected else {
             lastError = "Cannot connect to Draw Things (\(client.transport.displayName))"
+            setLocalModels([], from: nil)
             isLoading = false
             return
         }
@@ -75,9 +120,7 @@ final class DrawThingsAssetManager: ObservableObject {
         // Fetch models
         do {
             let fetchedModels = try await client.fetchModels()
-            if !fetchedModels.isEmpty {
-                models = fetchedModels
-            }
+            setLocalModels(endpoint == currentEndpoint ? fetchedModels : [], from: endpoint)
             if fetchedModels.isEmpty && client.transport == .grpc {
                 lastError = "Connected via gRPC - 0 models found. Make sure \"Enable Model Browsing\" is turned on in Draw Things settings."
             } else {
@@ -85,6 +128,7 @@ final class DrawThingsAssetManager: ObservableObject {
             }
         } catch {
             lastError = "Model fetch failed: \(error.localizedDescription)"
+            setLocalModels([], from: nil)
         }
 
         // Fetch LoRAs
@@ -141,11 +185,6 @@ final class DrawThingsAssetManager: ObservableObject {
     /// local list could not be loaded (model browsing off or not connected).
     var localModelFilenames: Set<String> {
         Set(models.map { $0.filename })
-    }
-
-    /// Checks a chosen model against Draw Things' local model files.
-    func checkLocalModel(_ model: String) -> LocalModelCheck {
-        LocalModelCheck.evaluate(model: model, localFilenames: localModelFilenames)
     }
 
     /// Get model display name for a filename
