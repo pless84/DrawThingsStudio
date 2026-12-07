@@ -45,4 +45,23 @@ nonisolated enum LocalModelCheck: Equatable {
         guard case .unverified(let model) = self else { return nil }
         return "Can't check that the \(role) “\(model)” is installed: Draw Things sent no local model list. Turn on “Enable Model Browsing” in Draw Things settings and refresh the models."
     }
+
+    /// Checks several models at once (e.g. model and refiner model).
+    /// Returns the first blocking error, if any, and the distinct warnings in order.
+    static func evaluate(
+        _ models: [(model: String, role: String)],
+        localFilenames: Set<String>
+    ) -> (error: String?, warnings: [String]) {
+        var warnings: [String] = []
+        for (model, role) in models {
+            let check = evaluate(model: model, localFilenames: localFilenames)
+            if let error = check.blockingError(role: role) {
+                return (error, [])
+            }
+            if let warning = check.warning(role: role), !warnings.contains(warning) {
+                warnings.append(warning)
+            }
+        }
+        return (nil, warnings)
+    }
 }

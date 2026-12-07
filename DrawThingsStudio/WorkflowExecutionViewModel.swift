@@ -78,6 +78,8 @@ final class WorkflowExecutionViewModel: ObservableObject {
     @Published var generationProgress: GenerationProgress?
     @Published var generatedImages: [GeneratedImage] = []
     @Published var errorMessage: String?
+    /// Non-blocking warnings, e.g. when the model can't be checked against Draw Things' local models.
+    @Published var warnings: [String] = []
 
     @Published var workingDirectory: URL
 
@@ -140,6 +142,7 @@ final class WorkflowExecutionViewModel: ObservableObject {
         self.executionLog = []
         self.generatedImages = []
         self.errorMessage = nil
+        self.warnings = []
         self.executedCount = 0
         self.skippedCount = 0
         self.failedCount = 0
@@ -149,6 +152,10 @@ final class WorkflowExecutionViewModel: ObservableObject {
         // Create executor
         let provider = AppSettings.shared.createDrawThingsClient()
         executor = StoryflowExecutor(provider: provider, workingDirectory: workingDirectory)
+        executor?.localModelFilenames = DrawThingsAssetManager.shared.localModelFilenames
+        executor?.onWarning = { [weak self] warning in
+            self?.warnings.append(warning)
+        }
 
         // Set up callbacks
         executor?.onInstructionStart = { [weak self] instruction, index, total in
@@ -231,6 +238,7 @@ final class WorkflowExecutionViewModel: ObservableObject {
         currentInstructionIndex = 0
         generationProgress = nil
         errorMessage = nil
+        warnings = []
     }
 
     /// Browse for working directory

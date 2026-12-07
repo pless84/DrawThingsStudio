@@ -45,6 +45,35 @@ final class LocalModelCheckTests: XCTestCase {
         XCTAssertTrue(warning?.contains("Enable Model Browsing") == true)
     }
 
+    func testSeveralModelsReturnFirstBlockingError() {
+        let result = LocalModelCheck.evaluate(
+            [("flux_2_klein_9b_kv_q6p.ckpt", "model"), ("flux-2-klein-9b-kv", "refiner model")],
+            localFilenames: local
+        )
+        XCTAssertTrue(result.error?.hasPrefix("The refiner model “flux-2-klein-9b-kv”") == true)
+        XCTAssertEqual(result.warnings, [])
+    }
+
+    func testSeveralModelsAllLocalOrEmptyPass() {
+        let result = LocalModelCheck.evaluate(
+            [("z_image_turbo_1.0_q8p.ckpt", "model"), ("", "refiner model")],
+            localFilenames: local
+        )
+        XCTAssertNil(result.error)
+        XCTAssertEqual(result.warnings, [])
+    }
+
+    func testSeveralModelsWithUnknownLocalListWarnOncePerModel() {
+        let result = LocalModelCheck.evaluate(
+            [("a.ckpt", "model"), ("a.ckpt", "model"), ("b.ckpt", "refiner model"), ("", "model")],
+            localFilenames: []
+        )
+        XCTAssertNil(result.error)
+        XCTAssertEqual(result.warnings.count, 2)
+        XCTAssertTrue(result.warnings[0].contains("“a.ckpt”"))
+        XCTAssertTrue(result.warnings[1].contains("refiner model “b.ckpt”"))
+    }
+
     func testMatchIsCaseSensitive() {
         // Draw Things looks files up by exact name.
         XCTAssertEqual(

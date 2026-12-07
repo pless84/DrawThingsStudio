@@ -480,20 +480,15 @@ final class ImageGenerationViewModel: ObservableObject {
     /// and returns false when one is not installed; otherwise sets `modelWarning`
     /// for models that can't be checked and returns true.
     private func passesLocalModelCheck(_ models: [(model: String, role: String)]) -> Bool {
-        let assets = DrawThingsAssetManager.shared
-        var warnings: [String] = []
-        for (model, role) in models {
-            let check = assets.checkLocalModel(model)
-            if let error = check.blockingError(role: role) {
-                errorMessage = error
-                modelWarning = nil
-                return false
-            }
-            if let warning = check.warning(role: role), !warnings.contains(warning) {
-                warnings.append(warning)
-            }
+        let result = LocalModelCheck.evaluate(
+            models, localFilenames: DrawThingsAssetManager.shared.localModelFilenames
+        )
+        if let error = result.error {
+            errorMessage = error
+            modelWarning = nil
+            return false
         }
-        modelWarning = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
+        modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
         return true
     }
 
