@@ -367,6 +367,7 @@ struct StoryImportSheet: View {
     /// "" = app defaults, "preset:<uuid>", "project:<uuid>"
     @State private var defaultsChoice = ""
     @State private var confirmBack = false
+    @State private var confirmCancel = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -529,8 +530,18 @@ struct StoryImportSheet: View {
                     Text("Going back to run the import again loses the renames, merges, deletions and re-runs made here.")
                 }
                 .accessibilityIdentifier("storyImport.back")
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
+                // Cancel (and Esc) closes the sheet; with review edits it asks first, like Back.
+                Button("Cancel") {
+                    if vm.hasReviewEdits { confirmCancel = true } else { dismiss() }
+                }
+                .keyboardShortcut(.cancelAction)
+                .confirmationDialog("Discard this import?", isPresented: $confirmCancel) {
+                    Button("Discard and Close", role: .destructive) { dismiss() }
+                    Button("Keep Reviewing", role: .cancel) {}
+                } message: {
+                    Text("Closing loses the imported draft and the renames, merges, deletions and re-runs made here.")
+                }
+                .accessibilityIdentifier("storyImport.cancelReview")
                 Spacer()
                 if vm.rerunningChapterID != nil {
                     Button("Stop Re-run") { vm.cancel() }
