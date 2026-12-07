@@ -361,8 +361,15 @@ enum StoryChunker {
 
 enum LLMJSON {
     /// Returns the outermost `{…}` object in `raw` (code fences and surrounding chatter ignored),
-    /// or nil if there is no opening brace.
+    /// or nil if there is no opening brace or no closing brace after it.
     static func extractObject(_ raw: String) -> String? {
+        guard let object = scanObject(raw)?.object, !object.isEmpty else { return nil }
+        return object
+    }
+
+    /// The outermost object and whether it closes. `complete == false` means the reply ends inside the
+    /// object (e.g. cut off at the model's output limit); `object` is then the text up to the last `}`.
+    static func scanObject(_ raw: String) -> (object: String, complete: Bool)? {
         let chars = Array(raw)
         guard let start = chars.firstIndex(of: "{") else { return nil }
         var depth = 0
@@ -381,14 +388,18 @@ enum LLMJSON {
             case "{": depth += 1
             case "}":
                 depth -= 1
-                if depth == 0 { return String(chars[start...i]) }
+                if depth == 0 { return (String(chars[start...i]), true) }
             default: break
             }
         }
         // Unbalanced (e.g. truncated) — fall back to the last closing brace, if any.
-        if let end = chars.lastIndex(of: "}"), end > start { return String(chars[start...end]) }
-        return nil
+        if let end = chars.lastIndex(of: "}"), end > start { return (String(chars[start...end]), false) }
+        return ("", false)
     }
+
+    static let cutOffMessage = "the reply was cut off before the JSON was complete (the model may have "
+        + "reached its output length limit)"
+
 
     /// Removes commas that directly precede `}` or `]` (outside of strings).
     static func removeTrailingCommas(_ json: String) -> String {
@@ -425,14 +436,15 @@ enum LLMJSON {
     }
 
     static func decode<T: Decodable>(_ t: T.Type, from raw: String) throws -> T {
-        guard let object = extractObject(raw) else {
+        guard let (object, complete) = scanObject(raw) else {
             throw StoryImportError.invalidJSON("no JSON object found in reply")
         }
         let cleaned = removeTrailingCommas(object)
         do {
             return try JSONDecoder().decode(T.self, from: Data(cleaned.utf8))
         } catch {
-            throw StoryImportError.invalidJSON(describe(error))
+            // A reply that never closes its object was cut off; say so instead of "not valid JSON".
+            throw StoryImportError.invalidJSON(complete ? describe(error) : cutOffMessage)
         }
     }
 
@@ -593,12 +605,16 @@ struct StoryImporter {
             try validate(value)
             return value
         }
-        let first = try await llm.generateText(prompt: prompt)
+        // Long replies: the providers' default output limit (500 tokens) cuts a chapter's JSON off.
+        func ask(_ text: String) async throws -> String {
+            try await llm.generateText(prompt: text, model: llm.defaultModel, options: .structuredOutput)
+        }
+        let first = try await ask(prompt)
         do {
             return try parse(first)
         } catch let error as StoryImportError {
             guard case .invalidJSON(let detail) = error else { throw error }
-            let second = try await llm.generateText(prompt: StoryImportPrompts.retry(prompt, error: detail))
+            let second = try await ask(StoryImportPrompts.retry(prompt, error: detail))
             return try parse(second)
         }
     }

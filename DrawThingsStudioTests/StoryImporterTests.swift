@@ -6,17 +6,26 @@ import SwiftData
 final class FakeLLMProvider: LLMProvider {
     var responses: [String]
     private(set) var prompts: [String] = []
+    /// Options of each `generateText(prompt:model:options:)` call (nil for the plain overload).
+    private(set) var options: [LLMGenerationOptions?] = []
+    private(set) var models: [String?] = []
 
     init(responses: [String]) { self.responses = responses }
 
     func generateText(prompt: String) async throws -> String {
-        prompts.append(prompt)
-        guard !responses.isEmpty else { return "" }
-        return responses.removeFirst()
+        respond(prompt, model: nil, options: nil)
     }
 
     func generateText(prompt: String, model: String, options: LLMGenerationOptions) async throws -> String {
-        try await generateText(prompt: prompt)
+        respond(prompt, model: model, options: options)
+    }
+
+    private func respond(_ prompt: String, model: String?, options: LLMGenerationOptions?) -> String {
+        prompts.append(prompt)
+        self.models.append(model)
+        self.options.append(options)
+        guard !responses.isEmpty else { return "" }
+        return responses.removeFirst()
     }
 
     func generateTextStreaming(prompt: String, onToken: @escaping (String) -> Void) async throws -> String {
@@ -253,6 +262,34 @@ final class StoryImporterTests: XCTestCase {
             .importStory("One chapter.", lorebook: nil, artStyle: "") { _, _ in }
         XCTAssertEqual(draft.chapters.map(\.failure), [nil])
         XCTAssertEqual(draft.chapters[0].panels.map(\.action), ["A"])
+    }
+
+    func testImporterAsksForLongRepliesWithTheProvidersModel() async throws {
+        let fake = FakeLLMProvider(responses: [castJSON, "garbage", "{\"panels\":[{\"action\":\"A\"}]}"])
+        fake.defaultModel = "my-model"
+        _ = try await StoryImporter(llm: fake).importStory("One chapter.", lorebook: nil, artStyle: "") { _, _ in }
+        XCTAssertEqual(fake.options.count, 3, "cast, breakdown and its retry")
+        XCTAssertTrue(fake.options.allSatisfy { ($0?.maxTokens ?? 0) >= 4096 }, "replies must not be cut at 500 tokens")
+        XCTAssertEqual(fake.models, ["my-model", "my-model", "my-model"])
+    }
+
+    func testCutOffReplySaysSoAndRetries() async throws {
+        let cut = "{\"panels\":[{\"action\":\"A\",\"dialogue\":[{\"speaker\":\"M\"}]},{\"action\":\"B is wal"
+        let fake = FakeLLMProvider(responses: [cut, "{\"panels\":[{\"action\":\"A\"}]}"])
+        let chapter = try await StoryImporter(llm: fake)
+            .breakdown(chapterTitle: nil, text: "x", characters: [], settings: [], artStyle: "")
+        XCTAssertEqual(chapter.panels.map(\.action), ["A"])
+        XCTAssertTrue(fake.prompts[1].contains("cut off"), "the retry tells the model its reply was cut off")
+
+        XCTAssertThrowsError(try LLMJSON.decode(DraftChapter.self, from: cut)) { error in
+            guard case StoryImportError.invalidJSON(let detail) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(detail, LLMJSON.cutOffMessage)
+        }
+        XCTAssertThrowsError(try LLMJSON.decode(DraftChapter.self, from: "{\"panels\": [1 2]}")) { error in
+            guard case StoryImportError.invalidJSON(let detail) = error else { return XCTFail("\(error)") }
+            XCTAssertNotEqual(detail, LLMJSON.cutOffMessage, "a complete but broken object is not 'cut off'")
+        }
+        XCTAssertEqual(LLMJSON.scanObject("no braces here")?.object, nil)
     }
 
     func testPanelsThatAreNotAnArrayRetry() async throws {
