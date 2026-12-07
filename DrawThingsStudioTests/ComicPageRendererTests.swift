@@ -273,28 +273,41 @@ final class ComicPageRendererTests: XCTestCase {
         }
         XCTAssertGreaterThan(clouds, 20, "precondition: most shapes get a scalloped cloud")
 
-        for size in [CGSize(width: 540, height: 18), CGSize(width: 800, height: 20)] {   // past the limit at r = h / 5
+        for size in [CGSize(width: 540, height: 18), CGSize(width: 780, height: 20)] {   // past the limit at r = h / 5;
+                                                                                          // 780 × 20 at the radius cap
             let frame = CGRect(origin: .zero, size: size)
-            let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+            let (_, bumps) = ComicPageRenderer.cloudParts(frame: frame)
             XCTAssertFalse(bumps.isEmpty, "\(size): still a cloud")
             XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
             XCTAssertGreaterThan(bumps[0].width / 2, size.height * 0.2, "\(size): bigger bumps")
+            XCTAssertLessThanOrEqual(bumps[0].width / 2, size.height * ComicPageRenderer.cloudMaxBumpRadius + 1e-9, "\(size)")
             for bump in bumps {
                 XCTAssertTrue(frame.insetBy(dx: -1e-6, dy: -1e-6).contains(bump), "\(size): \(bump) leaves the frame")
             }
             for (a, b) in zip(bumps, bumps.dropFirst() + bumps.prefix(1)) {
                 XCTAssertLessThan(hypot(a.midX - b.midX, a.midY - b.midY), a.width, "\(size): neighbouring bumps overlap")
             }
-            // The whole text area, valleys included, is inside the cloud (not just its corners).
-            let text = ComicPageRenderer.textRect(for: .thought, in: frame)
-            for x in stride(from: text.minX, through: text.maxX, by: 0.5) {
-                for y in [text.minY, text.maxY] {
-                    let p = CGPoint(x: x, y: y)
-                    XCTAssertTrue(body.contains(p) || bumps.contains { hypot(p.x - $0.midX, p.y - $0.midY) <= $0.width / 2 },
-                                  "\(size): text edge \(p) outside the cloud")
+        }
+        // Up to where thin strips become plain ellipses, the whole text area, valleys included, is
+        // inside the cloud (not just its corners); the sweep runs up to and past the radius cap.
+        var nearCap = 0
+        for height in [10.0, 20, 40] {
+            for aspect in stride(from: 25.0, through: 50, by: 0.25) {
+                let frame = CGRect(x: 0, y: 0, width: height * aspect, height: height)
+                let (body, bumps) = ComicPageRenderer.cloudParts(frame: frame)
+                guard let r = bumps.first.map({ $0.width / 2 }) else { continue }
+                if r / height > ComicPageRenderer.cloudMaxBumpRadius - 0.01 { nearCap += 1 }
+                let text = ComicPageRenderer.textRect(for: .thought, in: frame)
+                for x in stride(from: text.minX, through: text.maxX, by: 0.5) {
+                    for y in [text.minY, text.maxY] {
+                        let p = CGPoint(x: x, y: y)
+                        XCTAssertTrue(body.contains(p) || bumps.contains { hypot(p.x - $0.midX, p.y - $0.midY) <= r },
+                                      "\(frame.size): text edge \(p) outside the cloud")
+                    }
                 }
             }
         }
+        XCTAssertGreaterThan(nearCap, 3, "precondition: the sweep reaches the radius cap")
         for size in [CGSize(width: 600, height: 6), CGSize(width: 1000, height: 20), CGSize(width: 1, height: 1),
                      CGSize(width: 0, height: 40)] {
             let frame = CGRect(origin: .zero, size: size)

@@ -440,11 +440,13 @@ nonisolated enum ComicPageRenderer {
         return (r, e.points, e.lengths)
     }
 
-    /// Largest bump radius, as a share of the frame's smaller side. With bumps of radius k·side,
-    /// a body of half height (0.5 − k)·side and bumps at most r / 0.6 apart, the valleys sit at
-    /// least 0.5 − k + k·√(1 − 1/1.2²) ≈ 0.5 − 0.447k sides from the centre; at 0.32 that is
-    /// 0.357, still outside the text area (0.35, a 15 % inset).
-    static let cloudMaxBumpRadius: CGFloat = 0.32
+    /// Largest bump radius, as a share of the frame's smaller side. With bumps of radius k·side
+    /// at most r / 0.6 apart, a valley sits k·√(1 − 1/1.2²) ≈ 0.553k beyond the body. The body's
+    /// half height is (0.5 − k)·side at the middle but only about 0.908 of that at the text
+    /// area's ends (0.35 of the width out, on the superellipse), so the valleys there are at
+    /// least 0.908·(0.5 − k) + 0.553k from the centre: 0.351 sides at k = 0.29, still outside the
+    /// text area (0.35, a 15 % inset).
+    static let cloudMaxBumpRadius: CGFloat = 0.29
 
     /// Bumps of radius r along an edge of length `perimeter`: spaced at most r / 0.6 (so they
     /// overlap), at least 8.
