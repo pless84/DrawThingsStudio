@@ -351,16 +351,18 @@ final class ComicLayoutViewModel: ObservableObject {
         objectWillChange.send()
     }
 
-    /// The balloon being dragged in the editor (move, resize or tail) and its stored frame then.
-    /// `droppedTail`: when the drag started, the tail had no room and was not drawn (it was not
-    /// hidden inside the stored frame), so the tail can travel with the balloon.
+    /// The balloon being dragged in the editor (move, resize or tail), the drag's `token`, and the
+    /// balloon's stored frame then. `droppedTail`: when the drag started, the tail had no room and
+    /// was not drawn (it was not hidden inside the stored frame), so the tail can travel with the
+    /// balloon.
     private struct BalloonGesture {
         let id: UUID
+        let token: UUID
         let frame: CGRect
         let droppedTail: DroppedTail?
     }
-    /// A tail drawn without room: `tail` is it placed just outside the drawn frame `drawnFrame`, on
-    /// its side; `stored` is the stored tail when the drag started.
+    /// A tail drawn without room. `tail`: that tail moved just outside `drawnFrame` (the balloon's
+    /// drawn frame when the drag started), on the side it was on. `stored`: the stored tail then.
     private struct DroppedTail {
         let tail: CGPoint
         let drawnFrame: CGRect
@@ -369,7 +371,9 @@ final class ComicLayoutViewModel: ObservableObject {
     private var balloonGesture: BalloonGesture?
 
     /// Starts an editor drag on the balloon: stores its tail where it is drawn, once for the drag.
-    func beginBalloonGesture(_ b: ComicBalloon) {
+    /// `token` names the drag; only `endBalloonGesture` with the same token ends it.
+    @discardableResult
+    func beginBalloonGesture(_ b: ComicBalloon, token: UUID = UUID()) -> UUID {
         keepDrawnTail(b)
         let tail = CGPoint(x: b.tailX, y: b.tailY)
         var dropped: DroppedTail?
@@ -378,24 +382,33 @@ final class ComicLayoutViewModel: ObservableObject {
             dropped = DroppedTail(tail: CGPoint(x: tail.x, y: tail.y < b.y ? n.minY - 0.03 : n.maxY + 0.03),
                                   drawnFrame: n, stored: tail)
         }
-        balloonGesture = BalloonGesture(id: b.id, frame: storedFrame(b), droppedTail: dropped)
+        balloonGesture = BalloonGesture(id: b.id, token: token, frame: storedFrame(b), droppedTail: dropped)
+        return token
     }
 
-    func endBalloonGesture() { balloonGesture = nil }
+    /// Ends the editor drag `token` names; does nothing for nil or for another drag's token (an
+    /// end that arrives after the next drag has begun).
+    func endBalloonGesture(_ token: UUID?) {
+        guard let token, balloonGesture?.token == token else { return }
+        balloonGesture = nil
+    }
 
-    /// Moves a dropped tail along with the balloon's new `frame`, only when the moved tail is inside
-    /// the panel and clear of every balloon as drawn (so a resize or a nudge, which leave it where
-    /// it had no room, doesn't move it); otherwise the tail goes back to where it was stored when
-    /// the drag started, and the renderer decides whether it has room.
+    /// Moves a dropped tail along with the balloon's new `frame`, only when the moved tail's tip is
+    /// strictly inside the panel (off its borders) and the tail as drawn
+    /// touches no other balloon (so a resize or a nudge, which leave it where it had no room,
+    /// doesn't move it); otherwise the tail goes back to where it was stored when the drag
+    /// started, and the renderer decides whether it has room.
     private func carryDroppedTail(_ b: ComicBalloon, _ dropped: DroppedTail, to frame: CGRect) {
         let dx = frame.minX - dropped.drawnFrame.minX, dy = frame.minY - dropped.drawnFrame.minY
         let tail = CGPoint(x: dropped.tail.x + dx, y: dropped.tail.y + dy)
-        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        let clear = (b.placement?.balloons ?? [b]).allSatisfy { other in
-            guard let drawn = drawnFrame(for: other) else { return true }
-            return !drawn.contains(tail)
+        var carried = tail.x > 0 && tail.x < 1 && tail.y > 0 && tail.y < 1
+        if carried, let placement = b.placement, let size = panelSize(for: placement),
+           let own = drawnFrame(for: b) {
+            let covered = ComicPageRenderer.tailBounds(frame: own, tip: tail, panelSize: size)
+            carried = placement.balloons.allSatisfy { other in
+                other.id == b.id || !(drawnFrame(for: other)?.intersects(covered) ?? false)
+            }
         }
-        let carried = unit.contains(tail) && clear
         let kept = carried ? tail : dropped.stored
         b.tailX = Double(kept.x); b.tailY = Double(kept.y)
     }

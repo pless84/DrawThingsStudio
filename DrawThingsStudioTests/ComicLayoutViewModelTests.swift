@@ -341,12 +341,12 @@ final class ComicLayoutViewModelTests: XCTestCase {
         vm.updateBalloon(b, frame: nil, tail: nil, text: long)
         let pinned = try XCTUnwrap(vm.drawnTail(for: b))
         let start = drawnFrame(b)
-        vm.beginBalloonGesture(b)
+        let g1 = vm.beginBalloonGesture(b)
         for w in [0.9, 0.7, 0.5, 0.7, 1.0] {
             vm.updateBalloon(b, frame: CGRect(x: start.minX, y: start.minY, width: start.width * w,
                                               height: start.height), tail: nil, text: nil)
         }
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g1)
         XCTAssertEqual(b.tailX, Double(pinned.x), accuracy: 1e-9, "stored once, at the drag's start")
         XCTAssertEqual(b.tailY, Double(pinned.y), accuracy: 1e-9)
 
@@ -356,17 +356,17 @@ final class ComicLayoutViewModelTests: XCTestCase {
         let before = stored(c), n = drawnFrame(c)
         let inside = CGPoint(x: n.midX, y: n.maxY - 0.02)
         XCTAssertFalse(before.contains(inside), "precondition: the point is only in the grown part")
-        vm.beginBalloonGesture(c)
+        let g2 = vm.beginBalloonGesture(c)
         vm.updateBalloon(c, frame: nil, tail: inside, text: nil)
         XCTAssertNil(vm.drawnTail(for: c), "hidden while it is inside the drawn balloon")
         vm.updateBalloon(c, frame: nil, tail: CGPoint(x: n.midX, y: min(n.maxY + 0.05, 1)), text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g2)
         XCTAssertEqual(stored(c), before, "passing through doesn't keep the grown frame")
 
         // Ending the drag inside the grown part still hides the tail.
-        vm.beginBalloonGesture(c)
+        let g3 = vm.beginBalloonGesture(c)
         vm.updateBalloon(c, frame: nil, tail: inside, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g3)
         XCTAssertNil(vm.drawnTail(for: c))
         XCTAssertTrue(stored(c).contains(inside))
     }
@@ -391,11 +391,11 @@ final class ComicLayoutViewModelTests: XCTestCase {
         XCTAssertEqual(n.maxY, 1, accuracy: 1e-9, "precondition: the grown balloon is clamped at the bottom")
         XCTAssertNil(vm.drawnTail(for: b), "precondition: no room for the tail")
 
-        vm.beginBalloonGesture(b)                       // moves start from the drawn frame, as in the editor
+        let g4 = vm.beginBalloonGesture(b)                       // moves start from the drawn frame, as in the editor
         for dy in [-0.01, -0.1, -0.25] {
             vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: dy), tail: nil, text: nil)
         }
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g4)
         let tail = try XCTUnwrap(vm.drawnTail(for: b), "the tail is back once there is room")
         XCTAssertEqual(tail.x, 0.35, accuracy: 1e-9)
         XCTAssertEqual(tail.y, drawnFrame(b).maxY + 0.03, accuracy: 1e-6, "just below the moved balloon")
@@ -424,40 +424,99 @@ final class ComicLayoutViewModelTests: XCTestCase {
             XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9, message)
         }
 
-        vm.beginBalloonGesture(b)                       // resize: the origin stays put
+        let g5 = vm.beginBalloonGesture(b)                       // resize: the origin stays put
         vm.updateBalloon(b, frame: CGRect(x: n.minX, y: n.minY, width: n.width - 0.05, height: n.height),
                          tail: nil, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g5)
         assertStored("a resize leaves the dropped tail where it was")
 
         reset()
-        vm.beginBalloonGesture(b)                       // nudge: the tail would land past the panel
+        let g6 = vm.beginBalloonGesture(b)                       // nudge: the tail would land past the panel
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: -0.01), tail: nil, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g6)
         assertStored("a nudge doesn't put the tail on the panel edge")
 
         reset()
         let blocker = vm.addBalloon(to: placement)      // sits where the moved tail would go
         vm.updateBalloon(blocker, frame: CGRect(x: 0.2, y: n.maxY - 0.3 + 0.01, width: 0.3, height: 0.04),
                          tail: CGPoint(x: 0.9, y: 0.05), text: "Hi")
-        vm.beginBalloonGesture(b)
+        let g7 = vm.beginBalloonGesture(b)
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: -0.3), tail: nil, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g7)
         assertStored("the tail isn't moved under another balloon")
 
         reset()                                         // control: with room, the tail does move
-        vm.beginBalloonGesture(b)
+        let g8 = vm.beginBalloonGesture(b)
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0.3, dy: -0.3), tail: nil, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g8)
         XCTAssertEqual(b.tailX, 0.65, accuracy: 1e-9)
         XCTAssertEqual(b.tailY, n.maxY + 0.03 - 0.3, accuracy: 1e-9)
 
         reset()                                         // moved out and back in one drag
-        vm.beginBalloonGesture(b)
+        let g9 = vm.beginBalloonGesture(b)
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0.3, dy: -0.3), tail: nil, text: nil)
         vm.updateBalloon(b, frame: n.offsetBy(dx: 0, dy: -0.01), tail: nil, text: nil)
-        vm.endBalloonGesture()
+        vm.endBalloonGesture(g9)
         assertStored("dragged back to no room, the tail returns to its stored place")
+    }
+
+    /// A dropped tail isn't carried where the tail as drawn would run under another balloon (even
+    /// with its tip clear) or where its tip would sit on the panel border; a balloon drag is ended
+    /// only by its own token.
+    func testDroppedTailCarryChecksTheTailAndTheGestureToken() throws {
+        let (_, chapter, _) = makeChapter(count: 1, approved: [0], dialogue: [], narration: nil)
+        let vm = makeVM(chapter)
+        vm.autoLayoutChapter()
+        let placement = try XCTUnwrap(allPlacements(chapter).first)
+        let page = try XCTUnwrap(placement.page)
+        let panel = vm.slotRects(for: page)[placement.slotIndex].size
+
+        let b = vm.addBalloon(to: placement)
+        b.text = String(repeating: "word ", count: 80)
+        func reset(tailX: Double = 0.35) {             // tail dropped: no room below the grown balloon
+            b.x = 0.1; b.y = 0.85; b.width = 0.5; b.height = 0.1; b.tailX = tailX; b.tailY = 0.97
+        }
+        reset()
+        let n = ComicPageRenderer.layoutFrame(vm.renderableBalloon(b), panelSize: panel)
+        XCTAssertEqual(n.minX, 0.1, "precondition: growth keeps x")
+        XCTAssertNil(vm.drawnTail(for: b), "precondition: no room for the tail")
+
+        // Tip on the left border (x exactly 0): not carried.
+        reset(tailX: 0.1)
+        let g1 = vm.beginBalloonGesture(b)
+        vm.updateBalloon(b, frame: CGRect(x: 0, y: n.minY - 0.3, width: n.width, height: n.height),
+                         tail: nil, text: nil)
+        vm.endBalloonGesture(g1)
+        XCTAssertEqual(b.tailX, 0.1, accuracy: 1e-9, "a tip on the panel border isn't carried")
+        XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9)
+
+        // Only the drag's own token ends it: after a stale end the move still carries the tail.
+        reset()
+        let g2 = vm.beginBalloonGesture(b)
+        vm.endBalloonGesture(UUID())
+        vm.endBalloonGesture(nil)
+        let moved = n.offsetBy(dx: 0.3, dy: -0.3)
+        vm.updateBalloon(b, frame: moved, tail: nil, text: nil)
+        XCTAssertEqual(b.tailY, moved.maxY + 0.03, accuracy: 1e-9, "the drag is still running")
+        vm.endBalloonGesture(g2)
+        reset()
+        vm.updateBalloon(b, frame: moved, tail: nil, text: nil)
+        XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9, "ended: a move no longer carries the tail")
+
+        // A balloon beside the tip, under the tail's base: not carried, though the tip is clear.
+        reset()
+        let tip = CGPoint(x: 0.65, y: moved.maxY + 0.03)
+        let side = vm.addBalloon(to: placement)
+        vm.updateBalloon(side, frame: CGRect(x: tip.x + 0.02, y: moved.maxY + 0.005, width: 0.25, height: 0.04),
+                         tail: CGPoint(x: 0.95, y: 0.05), text: "Hi")
+        let sideFrame = ComicPageRenderer.layoutFrame(vm.renderableBalloon(side), panelSize: panel)
+        XCTAssertFalse(sideFrame.contains(tip), "precondition: the tip is clear of the side balloon")
+        XCTAssertTrue(sideFrame.intersects(ComicPageRenderer.tailBounds(frame: moved, tip: tip, panelSize: panel)),
+                      "precondition: the tail as drawn reaches under it")
+        let g3 = vm.beginBalloonGesture(b)
+        vm.updateBalloon(b, frame: moved, tail: nil, text: nil)
+        vm.endBalloonGesture(g3)
+        XCTAssertEqual(b.tailY, 0.97, accuracy: 1e-9, "the tail isn't carried under the side balloon")
     }
 
     /// A drag's start is reused only by the same drag (same owner and start location), so one left

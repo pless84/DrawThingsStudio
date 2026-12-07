@@ -303,6 +303,15 @@ nonisolated enum ComicPageRenderer {
         atan2((p.y - frame.midY) / max(frame.height, 1), (p.x - frame.midX) / max(frame.width, 1))
     }
 
+    /// Bounds of the wedge tail from `frame` to `tip` (both normalized within a panel of
+    /// `panelSize`), normalized: the area a tail drawn there covers.
+    static func tailBounds(frame: CGRect, tip: CGPoint, panelSize: CGSize) -> CGRect {
+        let w = max(panelSize.width, 1), h = max(panelSize.height, 1)
+        let f = CGRect(x: frame.minX * w, y: frame.minY * h, width: frame.width * w, height: frame.height * h)
+        let box = wedgeTail(frame: f, to: CGPoint(x: tip.x * w, y: tip.y * h)).boundingBoxOfPath
+        return CGRect(x: box.minX / w, y: box.minY / h, width: box.width / w, height: box.height / h)
+    }
+
     /// Triangular tail whose base sits on the balloon edge nearest the tail point.
     private static func wedgeTail(frame: CGRect, to tip: CGPoint, baseScale: CGFloat = 0.9) -> CGPath {
         let t = angle(from: frame, to: tip)

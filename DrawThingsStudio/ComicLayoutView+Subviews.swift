@@ -76,6 +76,8 @@ final class ComicScrollZoomMonitor {
 /// editor clears starts then through `@GestureState` flags, and a start left over anyway is
 /// recognised here and replaced instead of reused.
 nonisolated struct ComicDragStart<Value> {
+    /// Names this drag (e.g. to the view model's balloon gesture).
+    let id = UUID()
     let owner: UUID
     let location: CGPoint
     let value: Value
@@ -156,9 +158,9 @@ struct ComicPageEditorView: View {
             }
         }
         .onDisappear { scrollZoom.stop() }
-        .onChange(of: moveActive) { _, active in if !active { moveStart = nil; vm.endBalloonGesture() } }
-        .onChange(of: resizeActive) { _, active in if !active { resizeStart = nil; vm.endBalloonGesture() } }
-        .onChange(of: tailActive) { _, active in if !active { tailStart = nil; vm.endBalloonGesture() } }
+        .onChange(of: moveActive) { _, active in if !active { vm.endBalloonGesture(moveStart?.id); moveStart = nil } }
+        .onChange(of: resizeActive) { _, active in if !active { vm.endBalloonGesture(resizeStart?.id); resizeStart = nil } }
+        .onChange(of: tailActive) { _, active in if !active { vm.endBalloonGesture(tailStart?.id); tailStart = nil } }
         .onChange(of: panActive) { _, active in if !active { panStart = nil } }
         .onChange(of: zoomActive) { _, active in if !active { zoomStart = nil } }
         .sheet(item: $editingBalloon) { balloon in
@@ -286,7 +288,7 @@ struct ComicPageEditorView: View {
                         .onChanged { value in
                             let (drag, isNew) = ComicDragStart.resolve(moveStart, owner: b.id,
                                                                        location: value.startLocation) { n }
-                            if isNew { moveStart = drag; select(b, placement: placement); vm.beginBalloonGesture(b) }
+                            if isNew { moveStart = drag; select(b, placement: placement); vm.beginBalloonGesture(b, token: drag.id) }
                             let start = drag.value
                             let dx = value.translation.width / (slot.width * s)
                             let dy = value.translation.height / (slot.height * s)
@@ -295,7 +297,7 @@ struct ComicPageEditorView: View {
                                                width: start.width, height: start.height)
                             vm.updateBalloon(b, frame: frame, tail: nil, text: nil)
                         }
-                        .onEnded { _ in moveStart = nil; vm.endBalloonGesture() }
+                        .onEnded { _ in vm.endBalloonGesture(moveStart?.id); moveStart = nil }
                 )
                 .offset(x: f.minX, y: f.minY)
                 .help("Drag to move, double-click to edit text")
@@ -309,7 +311,7 @@ struct ComicPageEditorView: View {
                             .onChanged { value in
                                 let (drag, isNew) = ComicDragStart.resolve(resizeStart, owner: b.id,
                                                                            location: value.startLocation) { n }
-                                if isNew { resizeStart = drag; vm.beginBalloonGesture(b) }
+                                if isNew { resizeStart = drag; vm.beginBalloonGesture(b, token: drag.id) }
                                 let start = drag.value
                                 let w = start.width + value.translation.width / (slot.width * s)
                                 let h = start.height + value.translation.height / (slot.height * s)
@@ -318,7 +320,7 @@ struct ComicPageEditorView: View {
                                                    height: min(max(h, 0.05), 1 - start.minY))
                                 vm.updateBalloon(b, frame: frame, tail: nil, text: nil)
                             }
-                            .onEnded { _ in resizeStart = nil; vm.endBalloonGesture() }
+                            .onEnded { _ in vm.endBalloonGesture(resizeStart?.id); resizeStart = nil }
                     )
                     .offset(x: f.maxX - 6, y: f.maxY - 6)
                     .help("Drag to resize")
@@ -331,14 +333,14 @@ struct ComicPageEditorView: View {
                                 .onChanged { value in
                                     let (drag, isNew) = ComicDragStart.resolve(tailStart, owner: b.id,
                                                                                location: value.startLocation) { tail }
-                                    if isNew { tailStart = drag; vm.beginBalloonGesture(b) }
+                                    if isNew { tailStart = drag; vm.beginBalloonGesture(b, token: drag.id) }
                                     let start = drag.value
                                     let p = CGPoint(
                                         x: min(max(start.x + value.translation.width / (slot.width * s), 0), 1),
                                         y: min(max(start.y + value.translation.height / (slot.height * s), 0), 1))
                                     vm.updateBalloon(b, frame: nil, tail: p, text: nil)
                                 }
-                                .onEnded { _ in tailStart = nil; vm.endBalloonGesture() }
+                                .onEnded { _ in vm.endBalloonGesture(tailStart?.id); tailStart = nil }
                         )
                         .offset(x: tailPoint.x - 6, y: tailPoint.y - 6)
                         .help("Drag to move the tail")
