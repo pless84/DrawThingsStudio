@@ -218,31 +218,40 @@ nonisolated enum ComicPageRenderer {
     /// balloon near the panel bottom grows upward), else below it.
     /// If a balloon drawn later (on top) would cover the moved tip, the tip stops halfway to that
     /// balloon, or the tail is dropped when there is no room.
+    ///
+    /// Any tail drawn outside its balloon needs room: its tip strictly inside the panel (off the
+    /// borders), and the tail as drawn (`tailIsClear`) inside the panel and clear of every balloon
+    /// drawn later (on top). Without room it is left out; it comes back once there is room.
     static func drawnTails(_ balloons: [RenderableBalloon], panelSize: CGSize) -> [CGPoint?] {
         let layouts = balloons.map { layoutFrame($0, panelSize: panelSize) }
+        func hasRoom(_ i: Int, _ tip: CGPoint) -> Bool {
+            tip.x > 0 && tip.x < 1 && tip.y > 0 && tip.y < 1
+                && tailIsClear(balloons[i].kind, frame: layouts[i], tip: tip,
+                               others: Array(layouts[(i + 1)...]), panelSize: panelSize)
+        }
         return balloons.indices.map { i -> CGPoint? in
             let b = balloons[i], n = layouts[i]
-            var tail = CGPoint(x: min(max(b.tail.x, 0), 1), y: min(max(b.tail.y, 0), 1))
-            guard n.contains(tail) else { return tail }
+            var tail = b.tail
+            guard n.contains(tail) else { return hasRoom(i, tail) ? tail : nil }
             guard !b.frame.contains(b.tail) else { return nil }
             let laterOnTip = layouts[(i + 1)...].filter { $0.minX <= tail.x && tail.x <= $0.maxX }
             if b.tail.y < b.frame.minY {
                 // Pointed up (a balloon clamped at the panel bottom grows upward): stay above it.
                 guard n.minY > 0 else { return nil }
-                tail.y = max(n.minY - 0.03, 0)
+                tail.y = n.minY - 0.03
                 for later in laterOnTip where later.minY < n.minY && later.maxY > tail.y {
                     guard later.maxY < n.minY - 0.01 else { return nil }
                     tail.y = (later.maxY + n.minY) / 2
                 }
             } else {
                 guard n.maxY < 1 else { return nil }
-                tail.y = min(n.maxY + 0.03, 1)
+                tail.y = n.maxY + 0.03
                 for later in laterOnTip where later.maxY > n.maxY && later.minY < tail.y {
                     guard later.minY > n.maxY + 0.01 else { return nil }
                     tail.y = (n.maxY + later.minY) / 2
                 }
             }
-            return tail
+            return hasRoom(i, tail) ? tail : nil
         }
     }
 

@@ -159,6 +159,35 @@ final class ComicPageRendererTests: XCTestCase {
         XCTAssertTrue(ComicPageRenderer.tailIsClear(.caption, frame: frame, tip: edgeTip, others: [beside], panelSize: panel))
     }
 
+    /// A tail moved off a balloon grown to end just short of the panel bottom has no room: it is
+    /// left out rather than drawn with its tip on the border. A stored tail on the border, or one
+    /// whose thought circles cross it, is left out too; just inside, a speech tail is drawn.
+    func testTailsWithoutRoomAtThePanelEdgeAreLeftOut() throws {
+        let panel = CGSize(width: 600, height: 900)
+        let text = String(repeating: "word ", count: 40)
+        func balloon(y: Double, tail: CGPoint, kind: BalloonKind = .speech) -> RenderableBalloon {
+            RenderableBalloon(kind: kind, text: text, frame: CGRect(x: 0.1, y: y, width: 0.5, height: 0.05), tail: tail)
+        }
+        // A frame whose grown layout ends between 0.97 and 1 (not clamped to the bottom).
+        let y = try XCTUnwrap(stride(from: 0.5, through: 0.95, by: 0.002).first { y in
+            let n = ComicPageRenderer.layoutFrame(balloon(y: y, tail: .zero), panelSize: panel)
+            return n.maxY > 0.972 && n.maxY < 0.995
+        }, "precondition: some frame grows to end just above the bottom")
+        let grownMaxY = ComicPageRenderer.layoutFrame(balloon(y: y, tail: .zero), panelSize: panel).maxY
+        // Below the stored frame, inside the grown one.
+        let grown = balloon(y: y, tail: CGPoint(x: 0.35, y: (y + 0.05 + grownMaxY) / 2))
+        XCTAssertEqual(ComicPageRenderer.drawnTails([grown], panelSize: panel), [nil],
+                       "no room below: left out, not drawn on the border")
+
+        let free = RenderableBalloon(kind: .speech, text: "Hi", frame: CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.1),
+                                     tail: CGPoint(x: 0.3, y: 1))
+        XCTAssertEqual(ComicPageRenderer.drawnTails([free], panelSize: panel), [nil], "a tip on the border")
+        let inside = RenderableBalloon(kind: .speech, text: "Hi", frame: free.frame, tail: CGPoint(x: 0.3, y: 0.998))
+        XCTAssertEqual(ComicPageRenderer.drawnTails([inside], panelSize: panel), [inside.tail])
+        let thought = RenderableBalloon(kind: .thought, text: "Hi", frame: free.frame, tail: inside.tail)
+        XCTAssertEqual(ComicPageRenderer.drawnTails([thought], panelSize: panel), [nil], "circles cross the border")
+    }
+
     func testUpwardTailOfBottomBalloonStaysAbove() throws {
         let b = RenderableBalloon(kind: .speech, text: longText,
                                   frame: CGRect(x: 0.1, y: 0.85, width: 0.5, height: 0.1),
