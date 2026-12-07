@@ -48,6 +48,8 @@ final class ImageGenerationViewModel: ObservableObject {
 
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
     @Published var errorMessage: String?
+    /// Non-blocking warning, e.g. when the model can't be checked against Draw Things' local models.
+    @Published var modelWarning: String?
 
     // MARK: - Prompt Enhancement
     @Published var isEnhancing: Bool = false
@@ -126,6 +128,8 @@ final class ImageGenerationViewModel: ObservableObject {
         }
 
         guard !isGenerating else { return }
+
+        guard passesLocalModelCheck([(config.model, "model"), (config.refinerModel, "refiner model")]) else { return }
 
         // Build base config shared by all jobs
         var baseConfig = config
@@ -342,6 +346,11 @@ final class ImageGenerationViewModel: ObservableObject {
     func runPipeline() {
         guard !isGenerating else { return }
         syncCurrentStepState()
+        let stepModels = steps.enumerated().flatMap { index, step in
+            [(step.config.model, "Step \(index + 1) model"),
+             (step.config.refinerModel, "Step \(index + 1) refiner model")]
+        }
+        guard passesLocalModelCheck(stepModels) else { return }
         errorMessage = nil
         isGenerating = true
         progressFraction = 0
@@ -465,6 +474,27 @@ final class ImageGenerationViewModel: ObservableObject {
 
             isGenerating = false
         }
+    }
+
+    /// Checks each model against Draw Things' local model files. Sets `errorMessage`
+    /// and returns false when one is not installed; otherwise sets `modelWarning`
+    /// for models that can't be checked and returns true.
+    private func passesLocalModelCheck(_ models: [(model: String, role: String)]) -> Bool {
+        let assets = DrawThingsAssetManager.shared
+        var warnings: [String] = []
+        for (model, role) in models {
+            let check = assets.checkLocalModel(model)
+            if let error = check.blockingError(role: role) {
+                errorMessage = error
+                modelWarning = nil
+                return false
+            }
+            if let warning = check.warning(role: role), !warnings.contains(warning) {
+                warnings.append(warning)
+            }
+        }
+        modelWarning = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
+        return true
     }
 
     /// Dispatches to `runPipeline()` for multi-step, or `generate()` for single-step.

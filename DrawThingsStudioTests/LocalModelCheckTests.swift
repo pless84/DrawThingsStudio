@@ -1,0 +1,55 @@
+import XCTest
+@testable import DrawThingsStudio
+
+final class LocalModelCheckTests: XCTestCase {
+    private let local: Set<String> = ["flux_2_klein_9b_kv_q6p.ckpt", "z_image_turbo_1.0_q8p.ckpt"]
+
+    func testEmptyModelIsEmpty() {
+        XCTAssertEqual(LocalModelCheck.evaluate(model: "", localFilenames: local), .empty)
+        XCTAssertEqual(LocalModelCheck.evaluate(model: "  \n", localFilenames: local), .empty)
+        XCTAssertNil(LocalModelCheck.empty.blockingError())
+        XCTAssertNil(LocalModelCheck.empty.warning())
+    }
+
+    func testLocalFileIsLocal() {
+        let check = LocalModelCheck.evaluate(model: "flux_2_klein_9b_kv_q6p.ckpt", localFilenames: local)
+        XCTAssertEqual(check, .local)
+        XCTAssertNil(check.blockingError())
+        XCTAssertNil(check.warning())
+    }
+
+    func testSurroundingWhitespaceIsIgnored() {
+        XCTAssertEqual(LocalModelCheck.evaluate(model: " z_image_turbo_1.0_q8p.ckpt\n", localFilenames: local), .local)
+    }
+
+    func testCloudCatalogNameIsBlockedWhenLocalListIsKnown() {
+        let check = LocalModelCheck.evaluate(model: "flux-2-klein-9b-kv", localFilenames: local)
+        XCTAssertEqual(check, .notInstalled(model: "flux-2-klein-9b-kv"))
+        let error = check.blockingError()
+        XCTAssertTrue(error?.contains("flux-2-klein-9b-kv") == true)
+        XCTAssertTrue(error?.contains("Pick a local model") == true)
+        XCTAssertNil(check.warning())
+    }
+
+    func testBlockingErrorNamesTheRole() {
+        let check = LocalModelCheck.evaluate(model: "nope.ckpt", localFilenames: local)
+        XCTAssertTrue(check.blockingError(role: "refiner model")?.hasPrefix("The refiner model “nope.ckpt”") == true)
+    }
+
+    func testUnknownLocalListWarnsButDoesNotBlock() {
+        let check = LocalModelCheck.evaluate(model: "flux-2-klein-9b-kv", localFilenames: [])
+        XCTAssertEqual(check, .unverified(model: "flux-2-klein-9b-kv"))
+        XCTAssertNil(check.blockingError())
+        let warning = check.warning()
+        XCTAssertTrue(warning?.contains("flux-2-klein-9b-kv") == true)
+        XCTAssertTrue(warning?.contains("Enable Model Browsing") == true)
+    }
+
+    func testMatchIsCaseSensitive() {
+        // Draw Things looks files up by exact name.
+        XCTAssertEqual(
+            LocalModelCheck.evaluate(model: "FLUX_2_KLEIN_9B_KV_Q6P.CKPT", localFilenames: local),
+            .notInstalled(model: "FLUX_2_KLEIN_9B_KV_Q6P.CKPT")
+        )
+    }
+}

@@ -977,6 +977,7 @@ struct ImageGenerationView: View {
                 availableModels: assetManager.allModels,
                 selection: $viewModel.config.model,
                 isLoading: assetManager.isLoading || assetManager.isCloudLoading,
+                localModels: assetManager.models,
                 onRefresh: { Task { await assetManager.forceRefresh() } }
             )
 
@@ -1068,7 +1069,8 @@ struct ImageGenerationView: View {
                     availableModels: assetManager.allModels,
                     selection: $viewModel.config.refinerModel,
                     isLoading: assetManager.isLoading || assetManager.isCloudLoading,
-                    label: "Refiner Model"
+                    label: "Refiner Model",
+                    localModels: assetManager.models
                 )
 
                 if !viewModel.config.refinerModel.isEmpty {
@@ -1101,6 +1103,16 @@ struct ImageGenerationView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .neuInset(cornerRadius: 8)
+            }
+
+            if let warning = viewModel.modelWarning {
+                Text(warning)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .neuInset(cornerRadius: 8)
+                    .accessibilityIdentifier("generate_modelWarning")
             }
 
             if viewModel.isGenerating {

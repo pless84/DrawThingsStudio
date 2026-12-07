@@ -42,6 +42,8 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var progressFraction: Double = 0
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
     @Published var errorMessage: String?
+    /// Non-blocking warning, e.g. when the model can't be checked against Draw Things' local models.
+    @Published var modelWarning: String?
 
     // MARK: - Assembled Prompt Preview
 
@@ -317,6 +319,14 @@ final class StoryStudioViewModel: ObservableObject {
         }
 
         guard !isGenerating else { return }
+
+        let modelCheck = DrawThingsAssetManager.shared.checkLocalModel(project.baseModelName)
+        if let error = modelCheck.blockingError(role: "project model") {
+            errorMessage = error + " (Project settings → Model)"
+            modelWarning = nil
+            return
+        }
+        modelWarning = modelCheck.warning(role: "project model")
 
         errorMessage = nil
         isGenerating = true
