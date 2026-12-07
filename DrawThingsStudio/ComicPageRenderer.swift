@@ -410,13 +410,44 @@ nonisolated enum ComicPageRenderer {
     /// last) with the length run up to each point; nil for a frame drawn as a plain ellipse.
     /// The body is a superellipse (|x/A|^3.5 + |y/B|^3.5 = 1, A and B the half sides less r).
     /// r is a fifth of the frame's smaller side; a frame that would need more than
-    /// `cloudBumpLimit` bumps at that size gets bumps big enough for the limit, up to
-    /// `cloudMaxBumpRadius` of the smaller side. Too small for bumps, or too thin even then, it is
-    /// a plain ellipse.
-    /// `count` is the number of bumps: `bumpCount`, or up to half as many again where that leaves
-    /// part of the lettering area (`textRect`) outside the cloud, the first that covers it
-    /// (`letteringIsCovered`); a frame no count covers is a plain ellipse too.
-    private static func cloudGeometry(frame: CGRect) -> (r: CGFloat, points: [CGPoint], lengths: [CGFloat], count: Int)? {
+    /// `cloudBumpLimit` bumps at that size gets bumps big enough for `cloudBumpHeadroom` fewer
+    /// than the limit, up to `cloudMaxBumpRadius` of the smaller side. Too small for bumps, or
+    /// too thin even then, it is a plain ellipse.
+    /// `count` is the number of bumps: `bumpCount`, or up to half as many again (within the
+    /// limit) where that leaves part of the lettering area (`textRect`) outside the cloud, the
+    /// first that covers it (`letteringIsCovered`); a frame no count covers is a plain ellipse too.
+    /// Cached per frame (`CloudCache`): the editor asks for the same clouds many times a frame.
+    private static func cloudGeometry(frame: CGRect) -> CloudGeometry? {
+        cloudCache.geometry(for: frame) { makeCloudGeometry(frame: $0) }
+    }
+
+    typealias CloudGeometry = (r: CGFloat, points: [CGPoint], lengths: [CGFloat], count: Int)
+
+    /// Bumps a thin strip's spacing leaves spare under `cloudBumpLimit`, so the lettering check can
+    /// still add bumps there.
+    static let cloudBumpHeadroom = cloudBumpLimit / 20
+
+    /// Recently built clouds by frame, shared by the editor (main actor) and exports (background).
+    private final class CloudCache: @unchecked Sendable {
+        private struct Key: Hashable { let x, y, w, h: CGFloat }
+        private let lock = NSLock()
+        private var entries: [Key: CloudGeometry?] = [:]
+
+        func geometry(for frame: CGRect, make: (CGRect) -> CloudGeometry?) -> CloudGeometry? {
+            let key = Key(x: frame.minX, y: frame.minY, w: frame.width, h: frame.height)
+            if let hit = lock.withLock({ entries[key] }) { return hit }
+            let value = make(frame)
+            lock.withLock {
+                if entries.count >= 256 { entries.removeAll(keepingCapacity: true) }
+                entries[key] = .some(value)
+            }
+            return value
+        }
+    }
+
+    private static let cloudCache = CloudCache()
+
+    private static func makeCloudGeometry(frame: CGRect) -> CloudGeometry? {
         func edge(_ r: CGFloat) -> (points: [CGPoint], lengths: [CGFloat])? {
             let a = frame.width / 2 - r, b = frame.height / 2 - r
             guard a > 0, b > 0 else { return nil }
@@ -436,7 +467,7 @@ nonisolated enum ComicPageRenderer {
         var r = side * 0.2
         guard r >= 0.5, var e = edge(r) else { return nil }
         if bumpCount(e.lengths.last ?? 0, r) > cloudBumpLimit {
-            r = min(0.6 * (e.lengths.last ?? 0) / CGFloat(cloudBumpLimit), side * cloudMaxBumpRadius)
+            r = min(0.6 * (e.lengths.last ?? 0) / CGFloat(cloudBumpLimit - cloudBumpHeadroom), side * cloudMaxBumpRadius)
             guard let wider = edge(r), bumpCount(wider.lengths.last ?? 0, r) <= cloudBumpLimit else { return nil }
             e = wider
         }

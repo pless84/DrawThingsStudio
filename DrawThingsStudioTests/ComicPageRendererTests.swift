@@ -301,6 +301,10 @@ final class ComicPageRendererTests: XCTestCase {
             XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit, "\(size)")
             XCTAssertGreaterThan(bumps[0].width / 2, size.height * 0.2, "\(size): bigger bumps")
             XCTAssertLessThanOrEqual(bumps[0].width / 2, size.height * ComicPageRenderer.cloudMaxBumpRadius + 1e-9, "\(size)")
+            if size.width == 540 {
+                XCTAssertLessThanOrEqual(bumps.count, ComicPageRenderer.cloudBumpLimit - ComicPageRenderer.cloudBumpHeadroom,
+                                         "\(size): room under the limit for the lettering check to add bumps")
+            }
             if size.width == 780 {
                 XCTAssertEqual(bumps[0].width / 2 / size.height, ComicPageRenderer.cloudMaxBumpRadius, accuracy: 0.002,
                                "precondition: \(size) at the radius cap")
@@ -336,6 +340,29 @@ final class ComicPageRendererTests: XCTestCase {
                                    balloons: [RenderableBalloon(kind: .thought, text: "", frame: CGRect(x: 0, y: 0.5, width: 1, height: 0.01),
                                                                 tail: CGPoint(x: 0.5, y: 0.9))])
         XCTAssertNotNil(ComicPageRenderer.renderImage(RenderablePage(pageSize: CGSize(width: 600, height: 300), panels: [thin]), scale: 1))
+    }
+
+    /// Clouds are cached by their whole frame: the same size elsewhere is the same cloud moved
+    /// there, and asking again gives the same cloud.
+    func testCloudsAreCachedByFrame() {
+        let here = CGRect(x: 0, y: 0, width: 240, height: 150)
+        let there = here.offsetBy(dx: 100, dy: 50)
+        let a = ComicPageRenderer.cloudParts(frame: here).bumps
+        let b = ComicPageRenderer.cloudParts(frame: there).bumps
+        XCTAssertFalse(a.isEmpty)
+        XCTAssertEqual(b.count, a.count)
+        for (moved, bump) in zip(b, a) {
+            XCTAssertEqual(moved.midX, bump.midX + 100, accuracy: 1e-6, "the same cloud, moved")
+            XCTAssertEqual(moved.midY, bump.midY + 50, accuracy: 1e-6, "the same cloud, moved")
+        }
+        XCTAssertEqual(ComicPageRenderer.cloudParts(frame: here).bumps, a, "asked again")
+        let hullHere = ComicPageRenderer.cloudHull(frame: here).boundingBoxOfPath
+        let hullThere = ComicPageRenderer.cloudHull(frame: there).boundingBoxOfPath
+        XCTAssertEqual(hullThere.midX, hullHere.midX + 100, accuracy: 1e-6)
+        XCTAssertEqual(hullThere.midY, hullHere.midY + 50, accuracy: 1e-6)
+        XCTAssertTrue(ComicPageRenderer.cloudParts(frame: CGRect(x: 0, y: 0, width: 600, height: 6)).bumps.isEmpty,
+                      "a plain ellipse, cached too")
+        XCTAssertTrue(ComicPageRenderer.cloudParts(frame: CGRect(x: 0, y: 0, width: 600, height: 6)).bumps.isEmpty)
     }
 
     /// The cloud as drawn (body and bumps merged) is filled everywhere it should be: in the body,
