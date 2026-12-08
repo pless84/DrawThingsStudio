@@ -610,10 +610,10 @@
 /* Begin XCRemoteSwiftPackageReference section */
 		FD31E3EF2F1A0000003E0C4C /* XCRemoteSwiftPackageReference "DT-gRPC-Swift-Client" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/euphoriacyberware-ai/DT-gRPC-Swift-Client.git";
+			repositoryURL = "https://github.com/pless84/DrawThings-Swift.git";
 			requirement = {
 				kind = revision;
-				revision = bd30c73e19d1afa8457a0c1b684c48aea42e16f2;
+				revision = aeb3993f34e5fec4db1f3357fc8da8a066894ff0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
