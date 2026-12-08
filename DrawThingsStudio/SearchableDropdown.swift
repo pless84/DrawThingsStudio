@@ -674,7 +674,7 @@ struct ModelSelectorView: View {
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 8)
                                     } else {
-                                        let local = localFilenames
+                                        let local = LocalModelCheck.knownLocalFilenames(localModels)
                                         let installed = filteredModels.filter { !isCloudOnly($0, local: local) }
                                         let cloud = filteredModels.filter { isCloudOnly($0, local: local) }
                                         if local != nil && !installed.isEmpty {
@@ -718,7 +718,7 @@ struct ModelSelectorView: View {
                     .foregroundColor(.orange)
                     .accessibilityIdentifier("model_notInstalledWarning")
             case .unverified:
-                Label("Can't check this model: turn on “Enable Model Browsing” in Draw Things.", systemImage: "questionmark.circle")
+                Label("Can't check this model: no local model list loaded. Refresh, or turn on “Enable Model Browsing” in Draw Things.", systemImage: "questionmark.circle")
                     .font(.caption2)
                     .foregroundColor(.neuTextSecondary)
                     .accessibilityIdentifier("model_unverifiedHint")

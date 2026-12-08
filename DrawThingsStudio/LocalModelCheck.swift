@@ -37,13 +37,37 @@ nonisolated enum LocalModelCheck: Equatable {
     /// `role` names the model in the message, e.g. "model" or "refiner model".
     func blockingError(role: String = "model") -> String? {
         guard case .notInstalled(let model) = self else { return nil }
-        return "The \(role) “\(model)” is not installed in Draw Things (it is probably a cloud catalog name, not a local file). Pick a local model from the list."
+        return "The \(role) “\(model)” is not installed in Draw Things (it is probably a cloud catalog name, not a local file). Pick a local model from the list, or refresh the model list if you just installed it."
     }
 
     /// Warning to show while still generating, or nil if there is nothing to warn about.
     func warning(role: String = "model") -> String? {
         guard case .unverified(let model) = self else { return nil }
-        return "Can't check that the \(role) “\(model)” is installed: Draw Things sent no local model list. Turn on “Enable Model Browsing” in Draw Things settings and refresh the models."
+        return "Can't check that the \(role) “\(model)” is installed: no list of Draw Things' local models is loaded. Make sure Draw Things is running with “Enable Model Browsing” on, then refresh the models."
+    }
+
+    /// The models a generation sends to Draw Things, ready for `evaluate(_:localFilenames:)`.
+    /// The HTTP API has no refiner field, so the refiner is only included when it is sent.
+    static func sentModels(
+        model: String, refinerModel: String, sendsRefiner: Bool,
+        modelRole: String = "model", refinerRole: String = "refiner model"
+    ) -> [(model: String, role: String)] {
+        sendsRefiner ? [(model, modelRole), (refinerModel, refinerRole)] : [(model, modelRole)]
+    }
+
+    /// Whether a generation sends the refiner model: only gRPC has a refiner field.
+    /// `client` is the transport of the connection the generation will reuse, if one
+    /// exists; otherwise the transport in `settings` is used to make one.
+    static func sendsRefiner(client: DrawThingsTransport?, settings: DrawThingsTransport) -> Bool {
+        (client ?? settings) == .grpc
+    }
+
+    /// Local filenames to mark picker entries with: nil when the local list is
+    /// unknown (not given, or empty because Draw Things sent none), so no entry
+    /// is labelled as not installed.
+    static func knownLocalFilenames(_ models: [DrawThingsModel]?) -> Set<String>? {
+        guard let models, !models.isEmpty else { return nil }
+        return Set(models.map(\.filename))
     }
 
     /// Checks several models at once (e.g. model and refiner model).

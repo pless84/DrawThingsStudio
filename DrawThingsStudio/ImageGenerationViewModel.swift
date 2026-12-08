@@ -129,7 +129,9 @@ final class ImageGenerationViewModel: ObservableObject {
 
         guard !isGenerating else { return }
 
-        guard passesLocalModelCheck([(config.model, "model"), (config.refinerModel, "refiner model")]) else { return }
+        guard passesLocalModelCheck(LocalModelCheck.sentModels(
+            model: config.model, refinerModel: config.refinerModel, sendsRefiner: sendsRefiner
+        )) else { return }
 
         // Build base config shared by all jobs
         var baseConfig = config
@@ -347,8 +349,11 @@ final class ImageGenerationViewModel: ObservableObject {
         guard !isGenerating else { return }
         syncCurrentStepState()
         let stepModels = steps.enumerated().flatMap { index, step in
-            [(step.config.model, "Step \(index + 1) model"),
-             (step.config.refinerModel, "Step \(index + 1) refiner model")]
+            LocalModelCheck.sentModels(
+                model: step.config.model, refinerModel: step.config.refinerModel,
+                sendsRefiner: sendsRefiner,
+                modelRole: "Step \(index + 1) model", refinerRole: "Step \(index + 1) refiner model"
+            )
         }
         guard passesLocalModelCheck(stepModels) else { return }
         errorMessage = nil
@@ -476,9 +481,16 @@ final class ImageGenerationViewModel: ObservableObject {
         }
     }
 
+    /// Only the gRPC transport sends a refiner model; generation reuses `client` when it exists.
+    private var sendsRefiner: Bool {
+        LocalModelCheck.sendsRefiner(
+            client: client?.transport, settings: AppSettings.shared.drawThingsTransportType
+        )
+    }
+
     /// Checks each model against Draw Things' local model files. Sets `errorMessage`
     /// and returns false when one is not installed; otherwise sets `modelWarning`
-    /// for models that can't be checked and returns true.
+    /// for models that can't be checked, starts reloading the local list, and returns true.
     private func passesLocalModelCheck(_ models: [(model: String, role: String)]) -> Bool {
         let result = LocalModelCheck.evaluate(
             models, localFilenames: DrawThingsAssetManager.shared.localModelFilenames
@@ -489,6 +501,9 @@ final class ImageGenerationViewModel: ObservableObject {
             return false
         }
         modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
+        if !result.warnings.isEmpty {
+            DrawThingsAssetManager.shared.reloadLocalModelsIfUnknown()
+        }
         return true
     }
 

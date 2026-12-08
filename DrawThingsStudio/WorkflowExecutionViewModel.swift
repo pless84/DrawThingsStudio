@@ -155,6 +155,8 @@ final class WorkflowExecutionViewModel: ObservableObject {
         executor?.localModelFilenames = DrawThingsAssetManager.shared.localModelFilenames
         executor?.onWarning = { [weak self] warning in
             self?.warnings.append(warning)
+            // The local list is unknown: reload it so the next run can be checked.
+            DrawThingsAssetManager.shared.reloadLocalModelsIfUnknown()
         }
 
         // Set up callbacks

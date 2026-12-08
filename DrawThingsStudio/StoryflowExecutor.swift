@@ -585,7 +585,10 @@ final class StoryflowExecutor {
     /// Reports a warning instead when the local model list is unknown.
     private func localModelFailure(_ instruction: WorkflowInstruction) -> StoryflowInstructionResult? {
         let result = LocalModelCheck.evaluate(
-            [(state.config.model, "model"), (state.config.refinerModel, "refiner model")],
+            LocalModelCheck.sentModels(
+                model: state.config.model, refinerModel: state.config.refinerModel,
+                sendsRefiner: provider.transport == .grpc
+            ),
             localFilenames: localModelFilenames
         )
         if let error = result.error {
