@@ -132,6 +132,34 @@ final class AssetManagerLocalModelsTests: XCTestCase {
         manager.endpointDidChange(to: original)
     }
 
+    private func loadLoRAs(_ filenames: [String]) async {
+        let provider = ModelListProvider(models: ["a.ckpt"])
+        provider.loras = filenames.map { DrawThingsLoRA(filename: $0) }
+        await manager.fetchAssets(using: provider, endpoint: manager.currentEndpoint)
+    }
+
+    func testEndpointChangeDropsTheLoRAsFromTheOldHost() async {
+        let original = manager.currentEndpoint
+        await loadLoRAs(["host_a_lora.safetensors"])
+        manager.endpointDidChange(to: original)
+        XCTAssertEqual(manager.loras.map(\.filename), ["host_a_lora.safetensors"], "same endpoint keeps the LoRAs")
+
+        manager.endpointRefetchDelay = .seconds(60)
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+        XCTAssertEqual(manager.loras, [])
+        // The new host has no LoRAs: the old ones don't come back.
+        await loadLoRAs([])
+        XCTAssertEqual(manager.loras, [])
+    }
+
+    func testEmptyLoRAListFromTheSameHostKeepsTheLoRAs() async {
+        await loadLoRAs(["host_a_lora.safetensors"])
+        await loadLoRAs([])
+        XCTAssertEqual(manager.loras.map(\.filename), ["host_a_lora.safetensors"])
+        // Drop them for the other tests; tearDown restores the endpoint.
+        manager.endpointDidChange(to: "grpc://other-host:7859")
+    }
+
     func testEndpointChangeFetchesTheListFromTheNewEndpoint() async {
         await load(["a.ckpt"])
         manager.makeClient = { ModelListProvider(models: ["b.ckpt"]) }

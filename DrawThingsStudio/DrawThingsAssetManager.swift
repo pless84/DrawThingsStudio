@@ -110,7 +110,8 @@ final class DrawThingsAssetManager: ObservableObject {
 
     /// Called when the Draw Things endpoint in settings changes. Drops a local model list
     /// fetched from another endpoint, so it is never used to check models for this one.
-    /// After a real change (not the initial value) the list is fetched again from the new endpoint.
+    /// After a real change (not the initial value) the LoRAs are dropped too, and both are
+    /// fetched again from the new endpoint.
     func endpointDidChange(to endpoint: String) {
         let changed = !currentEndpoint.isEmpty && endpoint != currentEndpoint
         currentEndpoint = endpoint
@@ -118,6 +119,8 @@ final class DrawThingsAssetManager: ObservableObject {
             setLocalModels([], from: nil)
         }
         guard changed else { return }
+        // LoRAs belong to the old host; an empty list from the new one wouldn't replace them.
+        loras = []
         let delay = endpointRefetchDelay
         // Only a refetch that is still waiting is replaced. A fetch already running is left to
         // finish (cancelling it would make its requests fail); its result is discarded because
