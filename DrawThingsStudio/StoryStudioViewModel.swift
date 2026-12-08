@@ -141,20 +141,40 @@ final class StoryStudioViewModel: ObservableObject {
             selectedChapter = nil
             selectedScene = nil
         }
+        let name = project.name
         context.delete(project)
+        // Save before removing files: an unsaved delete could come back (quit, crash) without images.
+        do {
+            try saveContext(context)
+        } catch {
+            context.rollback()
+            errorMessage = "Could not delete \"\(name)\": \(error.localizedDescription)"
+            logger.error("Deleting project \(name) failed: \(error.localizedDescription)")
+            return
+        }
         removeFiles(files)
-        logger.info("Deleted project \(project.name) and \(files.count) image files")
+        logger.info("Deleted project \(name) and \(files.count) image files")
     }
+
+    /// Saves the store. Injectable for unit tests.
+    var saveContext: (ModelContext) throws -> Void = { try $0.save() }
 
     /// Text for the delete confirmation: what goes with the project.
     static func deleteConfirmationMessage(for project: StoryProject) -> String {
         func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
-        let images = project.chapters.flatMap(\.scenes).flatMap(\.variants).count
-        return "\"\(project.name)\" will be deleted with its "
-            + "\(count(project.chapters.count, "chapter")), \(count(project.totalSceneCount, "scene")), "
-            + "\(count(project.characters.count, "character")), \(count(project.settings.count, "setting")), "
-            + "comic pages and \(count(images, "generated image")) (removed from disk). "
-            + "This can't be undone."
+        let variants = project.chapters.flatMap(\.scenes).flatMap(\.variants)
+        let files = Set(variants.compactMap(\.imagePath)).count
+        let stored = variants.filter { $0.imagePath == nil && $0.imageData != nil }.count
+        let pages = project.chapters.flatMap(\.pages).count
+        var parts = [
+            count(project.chapters.count, "chapter"), count(project.totalSceneCount, "scene"),
+            count(project.characters.count, "character"), count(project.settings.count, "setting")
+        ]
+        if pages > 0 { parts.append(count(pages, "comic page")) }
+        if stored > 0 { parts.append(count(stored, "stored image")) }
+        var text = "\"\(project.name)\" will be deleted with its " + parts.joined(separator: ", ") + "."
+        if files > 0 { text += " \(count(files, "generated image file")) will be removed from disk." }
+        return text + " This can't be undone."
     }
 
     /// The Story Studio image folder. Injectable for unit tests.
@@ -174,9 +194,13 @@ final class StoryStudioViewModel: ObservableObject {
         let paths = Set(variants.compactMap(\.imagePath))
         guard !paths.isEmpty else { return [] }
         let ownIDs = Set(variants.map(\.id))
-        let usedElsewhere = Set(((try? context.fetch(FetchDescriptor<SceneVariant>())) ?? [])
-            .filter { !ownIDs.contains($0.id) }
-            .compactMap(\.imagePath))
+        // Only the path column: old variants keep their image inline, which must not be loaded.
+        // (A predicate on the optional path can't be turned into SQL and would throw an exception.)
+        var sharing = FetchDescriptor<SceneVariant>()
+        sharing.propertiesToFetch = [\.imagePath]
+        // If the lookup fails, keep every file rather than risk deleting a shared one.
+        guard let found = try? context.fetch(sharing) else { return [] }
+        let usedElsewhere = Set(found.filter { !ownIDs.contains($0.id) }.compactMap(\.imagePath))
         return Self.imageFiles(paths: paths.subtracting(usedElsewhere), directory: storyImagesDirectory())
     }
 
