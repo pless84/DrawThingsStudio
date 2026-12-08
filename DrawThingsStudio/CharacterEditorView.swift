@@ -296,12 +296,7 @@ struct CharacterEditorView: View {
                     Text("LoRA Filename")
                         .font(.subheadline)
                         .foregroundColor(.neuTextSecondary)
-                    TextField("character_lora.safetensors", text: Binding(
-                        get: { character.loraFilename ?? "" },
-                        set: { character.loraFilename = $0.isEmpty ? nil : $0 }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("characterEditor_lora")
+                    CharacterLoRAPicker(selection: $character.loraFilename)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -569,11 +564,11 @@ struct AppearanceEditorSheet: View {
                         Text("LoRA Override")
                             .font(.subheadline)
                             .foregroundColor(.neuTextSecondary)
-                        TextField("appearance_lora.safetensors", text: Binding(
-                            get: { appearance.loraFilenameOverride ?? "" },
-                            set: { appearance.loraFilenameOverride = $0.isEmpty ? nil : $0 }
-                        ))
-                        .textFieldStyle(.roundedBorder)
+                        CharacterLoRAPicker(
+                            selection: $appearance.loraFilenameOverride,
+                            placeholder: "appearance_lora.safetensors",
+                            accessibilityIdentifier: "appearanceEditor_lora"
+                        )
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
