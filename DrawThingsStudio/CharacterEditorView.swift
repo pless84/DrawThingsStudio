@@ -57,6 +57,8 @@ struct CharacterEditorView: View {
             }
         }
         .frame(minWidth: 600, maxWidth: 600, minHeight: 500, maxHeight: 700)
+        // An error from an earlier reference generation (maybe for another character) is stale.
+        .onAppear { viewModel.referenceError = nil }
         .sheet(isPresented: $showingAppearanceEditor) {
             if let appearance = editingAppearance {
                 AppearanceEditorSheet(appearance: appearance)
@@ -185,6 +187,46 @@ struct CharacterEditorView: View {
                 .buttonStyle(NeumorphicPlainButtonStyle())
                 .accessibilityIdentifier("characterEditor_importRef")
             }
+
+            generateReferenceControls
+        }
+        .frame(width: 140)
+    }
+
+    private var isGeneratingThisReference: Bool {
+        viewModel.referenceCharacterID == character.id
+    }
+
+    @ViewBuilder
+    private var generateReferenceControls: some View {
+        if isGeneratingThisReference {
+            ProgressView(value: viewModel.referenceProgressFraction)
+                .frame(width: 120)
+            Button("Cancel") { viewModel.cancelReferenceGeneration() }
+                .font(.caption)
+                .buttonStyle(NeumorphicPlainButtonStyle())
+                .accessibilityIdentifier("characterEditor_cancelGenerateRef")
+        } else {
+            Button {
+                viewModel.generateReferenceImage(for: character)
+            } label: {
+                Label("Generate", systemImage: "wand.and.stars")
+            }
+            .font(.caption)
+            .buttonStyle(NeumorphicPlainButtonStyle())
+            .disabled(viewModel.isGenerating || viewModel.isGeneratingReference)
+            .help(viewModel.isGenerating
+                  ? "Wait for scene generation to finish"
+                  : "Generate a full-body reference image in the project's art style with Draw Things")
+            .accessibilityIdentifier("characterEditor_generateRef")
+        }
+        if let error = viewModel.referenceError, !isGeneratingThisReference {
+            Text(error)
+                .font(.caption2)
+                .foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 130)
+                .accessibilityIdentifier("characterEditor_generateRefError")
         }
     }
 
