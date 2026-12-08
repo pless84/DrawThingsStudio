@@ -390,4 +390,26 @@ final class CharacterReferenceTests: XCTestCase {
         try await waitUntil { !vm.isGeneratingReference }
         XCTAssertNil(vm.referenceError)
     }
+
+    @MainActor
+    func testDeletingTheProjectCancelsItsCharactersReference() async throws {
+        let (vm, character, provider, container) = try makeStudio()
+        _ = container
+        let ctx = try XCTUnwrap(character.modelContext)
+        let project = try XCTUnwrap(character.project)
+        let other = StoryProject(name: "Other"); ctx.insert(other)
+        provider.gated = true
+
+        vm.generateReferenceImage(for: character)
+        try await waitUntil { provider.waiting == 1 }
+        vm.deleteProject(other)
+        XCTAssertTrue(vm.isGeneratingReference, "deleting another project keeps the run")
+
+        vm.deleteProject(project)
+        XCTAssertFalse(vm.isGeneratingReference)
+        provider.release()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(vm.referenceError)
+        XCTAssertNil(vm.errorMessage)
+    }
 }
