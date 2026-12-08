@@ -92,3 +92,23 @@ final class ClipSkipTests: XCTestCase {
         XCTAssertEqual(v2.clipSkip, 3)
     }
 }
+
+/// Out-of-range values (from metadata, presets or workflow files) must be clamped, never trap.
+final class ClipSkipRangeTests: XCTestCase {
+    func testOutOfRangeValuesAreClampedWhenSent() {
+        let client = DrawThingsGRPCClient()
+        for (input, expected) in [(Int.max, 12), (99_999_999_999, 12), (13, 12), (0, 1), (-1, 1), (Int.min, 1), (2, 2)] {
+            var config = DrawThingsGenerationConfig()
+            config.clipSkip = input
+            XCTAssertEqual(client.convertConfig(config).clipSkip, Int32(expected), "gRPC \(input)")
+            XCTAssertEqual(config.toRequestBody(prompt: "p")["clip_skip"] as? Int, expected, "HTTP \(input)")
+        }
+    }
+
+    func testMetadataIgnoresOutOfRangeClipSkip() throws {
+        let a1111 = PNGMetadataParser.parseA1111("a\nSteps: 20, Clip skip: 99999999999999999999")
+        XCTAssertNil(a1111.clipSkip)
+        let json = try XCTUnwrap(PNGMetadataParser.parseDrawThingsJSONPublic(#"{"c":"a","steps":20,"clip_skip":-5,"v2":{"clipSkip":4000000000}}"#))
+        XCTAssertNil(json.clipSkip)
+    }
+}

@@ -90,6 +90,15 @@ struct DrawThingsGenerationConfig: Codable {
     /// SD 1.x/SDXL only; Illustrious/Pony-based SDXL models expect 2.
     var clipSkip: Int?
 
+    /// Valid CLIP Skip values (SDXL's CLIP-L has 12 layers).
+    static let clipSkipRange = 1...12
+
+    /// `clipSkip` limited to `clipSkipRange`, for sending. Values can come from image metadata,
+    /// presets or workflow files; an out-of-range one must not trap an integer conversion.
+    var sanitizedClipSkip: Int? {
+        clipSkip.map { min(max($0, Self.clipSkipRange.lowerBound), Self.clipSkipRange.upperBound) }
+    }
+
     struct LoRAConfig: Codable {
         var file: String
         var weight: Double
@@ -180,7 +189,7 @@ struct DrawThingsGenerationConfig: Codable {
             body["refiner_start"] = refinerStart
         }
 
-        if let clipSkip {
+        if let clipSkip = sanitizedClipSkip {
             body["clip_skip"] = clipSkip
         }
 

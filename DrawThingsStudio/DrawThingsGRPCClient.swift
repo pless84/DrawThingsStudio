@@ -325,7 +325,7 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
             sampler: sampler,
             guidanceScale: Float(config.guidanceScale),
             seed: config.seed >= 0 ? Int64(config.seed) : nil,
-            clipSkip: Int32(config.clipSkip ?? 1),
+            clipSkip: Int32(config.sanitizedClipSkip ?? 1),
             loras: loras,
             shift: Float(config.shift),
             batchCount: Int32(config.batchCount),
