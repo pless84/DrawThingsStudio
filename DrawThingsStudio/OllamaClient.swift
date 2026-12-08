@@ -39,7 +39,8 @@ final class OllamaClient: LLMProvider, ObservableObject {
         return baseURL
     }
 
-    private let session: URLSession
+    /// Internal (not private) so unit tests can check its limits.
+    let session: URLSession
 
     // MARK: - LLMProvider Protocol
 
@@ -53,8 +54,9 @@ final class OllamaClient: LLMProvider, ObservableObject {
         self.defaultModel = defaultModel
 
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 300
+        config.timeoutIntervalForRequest = LLMGenerationOptions.standardTimeout
+        // Generation requests set their own wait (`LLMGenerationOptions.timeout`); this caps the total.
+        config.timeoutIntervalForResource = LLMGenerationOptions.maxRequestDuration
         self.session = URLSession(configuration: config)
     }
 
@@ -158,6 +160,7 @@ final class OllamaClient: LLMProvider, ObservableObject {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = options.timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let body: [String: Any] = [
@@ -251,10 +254,26 @@ final class OllamaClient: LLMProvider, ObservableObject {
         model: String? = nil,
         options: LLMGenerationOptions = .default
     ) async throws -> String {
+        let request = try chatRequest(messages: messages, model: model, options: options)
+        let (data, response) = try await session.data(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse,
+              httpResponse.statusCode == 200 else {
+            throw LLMError.requestFailed("Chat request failed")
+        }
+
+        let result = try JSONDecoder().decode(OllamaChatResponse.self, from: data)
+
+        return result.message.content
+    }
+
+    /// The `api/chat` request; waits `options.timeout` for the reply.
+    func chatRequest(messages: [ChatMessage], model: String?, options: LLMGenerationOptions) throws -> URLRequest {
         let url = try validatedBaseURL().appendingPathComponent("api/chat")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = options.timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let body: [String: Any] = [
@@ -269,17 +288,7 @@ final class OllamaClient: LLMProvider, ObservableObject {
         ]
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await session.data(for: request)
-
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
-            throw LLMError.requestFailed("Chat request failed")
-        }
-
-        let result = try JSONDecoder().decode(OllamaChatResponse.self, from: data)
-
-        return result.message.content
+        return request
     }
 
     // MARK: - Helpers
