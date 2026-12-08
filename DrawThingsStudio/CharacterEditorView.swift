@@ -185,7 +185,70 @@ struct CharacterEditorView: View {
                 .buttonStyle(NeumorphicPlainButtonStyle())
                 .accessibilityIdentifier("characterEditor_importRef")
             }
+
+            generateReferenceControls
         }
+        .frame(width: 140)
+    }
+
+    private var isGeneratingThisReference: Bool {
+        viewModel.referenceCharacterID == character.id
+    }
+
+    @ViewBuilder
+    private var generateReferenceControls: some View {
+        if isGeneratingThisReference {
+            ProgressView(value: viewModel.referenceProgressFraction)
+                .frame(width: 120)
+            Button("Cancel") { viewModel.cancelReferenceGeneration() }
+                .font(.caption)
+                .buttonStyle(NeumorphicPlainButtonStyle())
+                .accessibilityIdentifier("characterEditor_cancelGenerateRef")
+        } else {
+            Button {
+                viewModel.generateReferenceImage(for: character)
+            } label: {
+                Label("Generate", systemImage: "wand.and.stars")
+            }
+            .font(.caption)
+            .buttonStyle(NeumorphicPlainButtonStyle())
+            .disabled(generateDisabledReason != nil)
+            .help(generateDisabledReason
+                  ?? "Generate a full-body reference image in the project's art style with Draw Things")
+            .accessibilityIdentifier("characterEditor_generateRef")
+            if let reason = generateDisabledReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundColor(.neuTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 130)
+            }
+        }
+        if let warning = viewModel.referenceWarning, warning.characterID == character.id {
+            Text(warning.message)
+                .font(.caption2)
+                .foregroundColor(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 130)
+                .accessibilityIdentifier("characterEditor_generateRefWarning")
+        }
+        if let error = viewModel.referenceError, error.characterID == character.id, !isGeneratingThisReference {
+            Text(error.message)
+                .font(.caption2)
+                .foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 130)
+                .accessibilityIdentifier("characterEditor_generateRefError")
+        }
+    }
+
+    /// Why Generate is unavailable right now (nil = available).
+    private var generateDisabledReason: String? {
+        if viewModel.isGenerating { return "Wait for scene generation to finish" }
+        if viewModel.isGeneratingReference {
+            return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
+        }
+        return nil
     }
 
     // MARK: - Prompt Section

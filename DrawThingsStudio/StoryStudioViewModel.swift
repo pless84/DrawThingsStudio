@@ -57,6 +57,25 @@ final class StoryStudioViewModel: ObservableObject {
     /// Non-blocking warning, e.g. when the model can't be checked against Draw Things' local models.
     @Published var modelWarning: String?
 
+    // MARK: - Character Reference Generation State
+
+    /// A message about one character's reference image, shown only in that character's editor.
+    struct ReferenceNote: Equatable {
+        let characterID: UUID
+        let message: String
+    }
+
+    /// The character whose reference image is being generated (nil = none).
+    @Published var referenceCharacterID: UUID?
+    /// Name of that character, for "wait for ..." hints in other editors.
+    @Published var referenceCharacterName: String?
+    @Published var referenceProgressFraction: Double = 0
+    /// Error from the last reference image generation, kept until that character's next run.
+    @Published var referenceError: ReferenceNote?
+    /// Model-check warning from the last reference image generation, for that character's editor.
+    @Published var referenceWarning: ReferenceNote?
+    var isGeneratingReference: Bool { referenceCharacterID != nil }
+
     // MARK: - Assembled Prompt Preview
 
     @Published var assembledPromptPreview: String = ""
@@ -73,6 +92,9 @@ final class StoryStudioViewModel: ObservableObject {
     private var generationTask: Task<Void, Never>?
     /// Project of the current scene/batch generation (deleting it cancels the run).
     private var generationProjectID: UUID?
+    private var referenceTask: Task<Void, Never>?
+    /// Token of the current reference run; a cancelled run that finishes late must not write.
+    private var referenceRunID = UUID()
     /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
     /// still finish later; only the run whose token is current may write the trailing state.
     private var generationRunID = UUID()
@@ -133,6 +155,9 @@ final class StoryStudioViewModel: ObservableObject {
         guard let context = modelContext else { return }
         if isGenerating && generationProjectID == project.id {
             cancelGeneration()
+        }
+        if let id = referenceCharacterID, project.characters.contains(where: { $0.id == id }) {
+            cancelReferenceGeneration()
         }
         let files = imageFilesToDelete(for: project, in: context)
         onProjectWillBeDeleted?(project)
@@ -437,6 +462,10 @@ final class StoryStudioViewModel: ObservableObject {
         }
 
         guard !isGenerating else { return }
+        guard !isGeneratingReference else {
+            statusMessage = "Wait for the character reference image to finish"
+            return
+        }
 
         guard passesLocalModelCheck(project) else { return }
 
@@ -491,6 +520,17 @@ final class StoryStudioViewModel: ObservableObject {
     /// installed; otherwise sets `modelWarning` for models that can't be checked, starts
     /// reloading the local list, and returns true.
     private func passesLocalModelCheck(_ project: StoryProject) -> Bool {
+        if let error = localModelCheckError(project) {
+            errorMessage = error
+            statusMessage = nil
+            return false
+        }
+        return true
+    }
+
+    /// The model check without presenting its error: returns the error (and clears
+    /// `modelWarning`), or nil after setting `modelWarning` and starting a reload when needed.
+    private func localModelCheckError(_ project: StoryProject) -> String? {
         let models = LocalModelCheck.sentModels(
             model: project.baseModelName, refinerModel: project.baseRefinerModel ?? "",
             sendsRefiner: LocalModelCheck.sendsRefiner(
@@ -500,16 +540,14 @@ final class StoryStudioViewModel: ObservableObject {
         )
         let result = LocalModelCheck.evaluate(models, localFilenames: localModelFilenames())
         if let error = result.error {
-            errorMessage = error + " (Project settings)"
-            statusMessage = nil
             modelWarning = nil
-            return false
+            return error + " (Project settings)"
         }
         modelWarning = result.warnings.isEmpty ? nil : result.warnings.joined(separator: "\n")
         if !result.warnings.isEmpty {
             reloadLocalModels()
         }
-        return true
+        return nil
     }
 
     /// Generates one image for `scene` and appends it as a variant.
@@ -646,6 +684,10 @@ final class StoryStudioViewModel: ObservableObject {
     /// thus fail each panel quickly rather than abort.
     private func runBatch(scenes: [StoryScene], project: StoryProject) {
         guard !isGenerating else { return }
+        guard !isGeneratingReference else {
+            statusMessage = "Wait for the character reference image to finish"
+            return
+        }
         guard !project.baseModelName.isEmpty else {
             errorMessage = "Please set a model in project settings"
             return
@@ -697,6 +739,107 @@ final class StoryStudioViewModel: ObservableObject {
             isGenerating = false
             generationTask = nil
         }
+    }
+
+    // MARK: - Character reference image
+
+    /// Generates a reference image for `character` (see `CharacterReference`) and stores it as
+    /// its primary reference image, replacing the old one. Errors and model-check warnings go to
+    /// `referenceError` / `referenceWarning` for that character's editor; a failure while that
+    /// editor is closed is also reported in `errorMessage`.
+    /// Not started while scenes or another reference image are generating.
+    func generateReferenceImage(for character: StoryCharacter) {
+        guard !isGenerating, !isGeneratingReference else { return }
+        let characterID = character.id
+        let note = { (message: String) in ReferenceNote(characterID: characterID, message: message) }
+        referenceWarning = nil
+        guard let project = character.project ?? selectedProject else {
+            referenceError = note("The character has no project")
+            return
+        }
+        guard !project.baseModelName.isEmpty else {
+            referenceError = note("Please set a model in project settings")
+            return
+        }
+        if let error = localModelCheckError(project) {
+            referenceError = note(error)
+            return
+        }
+        referenceWarning = modelWarning.map(note)
+
+        referenceError = nil
+        referenceProgressFraction = 0
+        referenceCharacterID = characterID
+        referenceCharacterName = character.name
+        let runID = UUID()
+        referenceRunID = runID
+        let prompt = CharacterReference.prompt(for: character, project: project)
+        let config = CharacterReference.config(for: character, project: project)
+
+        referenceTask = Task {
+            let isCurrent = { [weak self] in self?.referenceRunID == runID && !Task.isCancelled }
+            do {
+                if client == nil { client = AppSettings.shared.createDrawThingsClient() }
+                guard let client else { throw DrawThingsError.connectionFailed("No client available") }
+                guard await client.checkConnection() else {
+                    throw DrawThingsError.connectionFailed("Draw Things is not reachable")
+                }
+                let images = try await client.generateImage(
+                    prompt: prompt, config: config,
+                    onProgress: { [weak self] progress in
+                        guard isCurrent() else { return }
+                        self?.referenceProgressFraction = progress.fraction
+                    }
+                )
+                try Task.checkCancellation()
+                guard isCurrent() else { return }
+                guard character.modelContext != nil, !character.isDeleted else {
+                    logger.info("Character was deleted during reference generation; result discarded")
+                    finishReference()
+                    return
+                }
+                guard let image = images.first, let data = Self.pngData(image) else {
+                    throw DrawThingsError.invalidResponse
+                }
+                character.primaryReferenceImageData = data
+                project.modifiedAt = Date()
+            } catch is CancellationError {
+                // cancelReferenceGeneration() already reset the state.
+                return
+            } catch {
+                guard isCurrent() else { return }
+                referenceError = note(error.localizedDescription)
+                if !isEditing(character) {
+                    errorMessage = "Reference image for \(character.name) failed: \(error.localizedDescription)"
+                }
+            }
+            guard isCurrent() else { return }
+            finishReference()
+        }
+    }
+
+    /// Cancels the reference image generation; its late result is ignored.
+    func cancelReferenceGeneration() {
+        referenceTask?.cancel()
+        referenceRunID = UUID()
+        finishReference()
+    }
+
+    private func finishReference() {
+        referenceTask = nil
+        referenceCharacterID = nil
+        referenceCharacterName = nil
+        referenceProgressFraction = 0
+    }
+
+    /// The Character Editor for `character` is open.
+    private func isEditing(_ character: StoryCharacter) -> Bool {
+        showingCharacterEditor && editingCharacter?.id == character.id
+    }
+
+    private static func pngData(_ image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 
     /// Cancels the current run. Its late result is ignored (see `generationRunID`); a user cancel
