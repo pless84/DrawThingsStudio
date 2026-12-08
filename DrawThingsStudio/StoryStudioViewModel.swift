@@ -59,11 +59,21 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Character Reference Generation State
 
+    /// A message about one character's reference image, shown only in that character's editor.
+    struct ReferenceNote: Equatable {
+        let characterID: UUID
+        let message: String
+    }
+
     /// The character whose reference image is being generated (nil = none).
     @Published var referenceCharacterID: UUID?
+    /// Name of that character, for "wait for ..." hints in other editors.
+    @Published var referenceCharacterName: String?
     @Published var referenceProgressFraction: Double = 0
-    /// Error from the last reference image generation, shown in the Character Editor.
-    @Published var referenceError: String?
+    /// Error from the last reference image generation, kept until that character's next run.
+    @Published var referenceError: ReferenceNote?
+    /// Model-check warning from the last reference image generation, for that character's editor.
+    @Published var referenceWarning: ReferenceNote?
     var isGeneratingReference: Bool { referenceCharacterID != nil }
 
     // MARK: - Assembled Prompt Preview
@@ -646,26 +656,33 @@ final class StoryStudioViewModel: ObservableObject {
     // MARK: - Character reference image
 
     /// Generates a reference image for `character` (see `CharacterReference`) and stores it as
-    /// its primary reference image, replacing the old one. Errors go to `referenceError`.
+    /// its primary reference image, replacing the old one. Errors and model-check warnings go to
+    /// `referenceError` / `referenceWarning` for that character's editor; a failure while that
+    /// editor is closed is also reported in `errorMessage`.
     /// Not started while scenes or another reference image are generating.
     func generateReferenceImage(for character: StoryCharacter) {
         guard !isGenerating, !isGeneratingReference else { return }
+        let characterID = character.id
+        let note = { (message: String) in ReferenceNote(characterID: characterID, message: message) }
+        referenceWarning = nil
         guard let project = character.project ?? selectedProject else {
-            referenceError = "The character has no project"
+            referenceError = note("The character has no project")
             return
         }
         guard !project.baseModelName.isEmpty else {
-            referenceError = "Please set a model in project settings"
+            referenceError = note("Please set a model in project settings")
             return
         }
         if let error = localModelCheckError(project) {
-            referenceError = error
+            referenceError = note(error)
             return
         }
+        referenceWarning = modelWarning.map(note)
 
         referenceError = nil
         referenceProgressFraction = 0
-        referenceCharacterID = character.id
+        referenceCharacterID = characterID
+        referenceCharacterName = character.name
         let runID = UUID()
         referenceRunID = runID
         let prompt = CharacterReference.prompt(for: character, project: project)
@@ -703,7 +720,10 @@ final class StoryStudioViewModel: ObservableObject {
                 return
             } catch {
                 guard isCurrent() else { return }
-                referenceError = error.localizedDescription
+                referenceError = note(error.localizedDescription)
+                if !isEditing(character) {
+                    errorMessage = "Reference image for \(character.name) failed: \(error.localizedDescription)"
+                }
             }
             guard isCurrent() else { return }
             finishReference()
@@ -720,7 +740,13 @@ final class StoryStudioViewModel: ObservableObject {
     private func finishReference() {
         referenceTask = nil
         referenceCharacterID = nil
+        referenceCharacterName = nil
         referenceProgressFraction = 0
+    }
+
+    /// The Character Editor for `character` is open.
+    private func isEditing(_ character: StoryCharacter) -> Bool {
+        showingCharacterEditor && editingCharacter?.id == character.id
     }
 
     private static func pngData(_ image: NSImage) -> Data? {

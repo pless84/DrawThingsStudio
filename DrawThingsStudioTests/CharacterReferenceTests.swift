@@ -151,9 +151,11 @@ final class CharacterReferenceTests: XCTestCase {
         vm.generateReferenceImage(for: character)
         XCTAssertTrue(vm.isGeneratingReference)
         XCTAssertEqual(vm.referenceCharacterID, character.id)
+        XCTAssertEqual(vm.referenceCharacterName, "Mia")
         try await waitUntil { !vm.isGeneratingReference }
 
         XCTAssertEqual(provider.prompts, ["Ink, \(CharacterReference.framing), curly hair"])
+        XCTAssertNil(vm.referenceCharacterName)
         let data = try XCTUnwrap(character.primaryReferenceImageData)
         XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47], "stored as PNG")
         XCTAssertNotNil(NSImage(data: data))
@@ -161,18 +163,107 @@ final class CharacterReferenceTests: XCTestCase {
     }
 
     @MainActor
-    func testFailureKeepsOldImageAndReportsError() async throws {
+    func testFailureKeepsOldImageAndReportsErrorInTheOpenEditor() async throws {
         let (vm, character, provider, container) = try makeStudio()
         _ = container
         character.primaryReferenceImageData = Data([1, 2, 3])
         provider.failure = DrawThingsError.requestFailed(500, "boom")
+        vm.editingCharacter = character
+        vm.showingCharacterEditor = true
 
         vm.generateReferenceImage(for: character)
         try await waitUntil { !vm.isGeneratingReference }
 
         XCTAssertEqual(character.primaryReferenceImageData, Data([1, 2, 3]))
-        XCTAssertEqual(vm.referenceError, DrawThingsError.requestFailed(500, "boom").localizedDescription)
+        XCTAssertEqual(vm.referenceError, .init(characterID: character.id,
+                                                message: DrawThingsError.requestFailed(500, "boom").localizedDescription))
         XCTAssertNil(vm.errorMessage, "the error is shown in the editor, not behind it")
+    }
+
+    @MainActor
+    func testFailureAfterTheEditorClosedIsReportedInTheMainView() async throws {
+        let (vm, character, provider, container) = try makeStudio()
+        _ = container
+        provider.failure = DrawThingsError.requestFailed(500, "boom")
+        provider.gated = true
+        vm.editingCharacter = character
+        vm.showingCharacterEditor = true
+
+        vm.generateReferenceImage(for: character)
+        try await waitUntil { provider.waiting == 1 }
+        vm.showingCharacterEditor = false              // user clicks Done while it runs
+        provider.release()
+        try await waitUntil { !vm.isGeneratingReference }
+
+        let message = DrawThingsError.requestFailed(500, "boom").localizedDescription
+        XCTAssertEqual(vm.errorMessage, "Reference image for Mia failed: \(message)")
+        XCTAssertEqual(vm.referenceError, .init(characterID: character.id, message: message),
+                       "kept for when Mia's editor opens again")
+    }
+
+    @MainActor
+    func testFailureWhileAnotherCharactersEditorIsOpenStaysWithItsCharacter() async throws {
+        let (vm, character, provider, container) = try makeStudio()
+        _ = container
+        let ctx = try XCTUnwrap(character.modelContext)
+        let tom = StoryCharacter(name: "Tom"); ctx.insert(tom)
+        tom.project = character.project
+        provider.failure = DrawThingsError.requestFailed(500, "boom")
+        provider.gated = true
+
+        vm.generateReferenceImage(for: character)
+        try await waitUntil { provider.waiting == 1 }
+        vm.editingCharacter = tom
+        vm.showingCharacterEditor = true
+        provider.release()
+        try await waitUntil { !vm.isGeneratingReference }
+
+        XCTAssertEqual(vm.referenceError?.characterID, character.id)
+        XCTAssertNotEqual(vm.referenceError?.characterID, tom.id)
+        XCTAssertNotNil(vm.errorMessage, "Mia's editor isn't open, so the main view reports it")
+    }
+
+    @MainActor
+    func testNextRunClearsTheCharactersError() async throws {
+        let (vm, character, provider, container) = try makeStudio()
+        _ = container
+        provider.failure = DrawThingsError.requestFailed(500, "boom")
+        vm.generateReferenceImage(for: character)
+        try await waitUntil { !vm.isGeneratingReference }
+        XCTAssertNotNil(vm.referenceError)
+
+        provider.failure = nil
+        vm.generateReferenceImage(for: character)
+        XCTAssertNil(vm.referenceError)
+        try await waitUntil { !vm.isGeneratingReference }
+        XCTAssertNil(vm.referenceError)
+    }
+
+    @MainActor
+    func testUnverifiableModelWarningGoesToTheCharactersEditor() async throws {
+        let (vm, character, _, container) = try makeStudio()
+        _ = container
+        vm.localModelFilenames = { [] }               // local model list unknown
+        var reloads = 0
+        vm.reloadLocalModels = { reloads += 1 }
+
+        vm.generateReferenceImage(for: character)
+        XCTAssertEqual(vm.referenceWarning?.characterID, character.id)
+        XCTAssertEqual(vm.referenceWarning?.message, vm.modelWarning)
+        XCTAssertNotNil(vm.referenceWarning)
+        XCTAssertEqual(reloads, 1)
+        try await waitUntil { !vm.isGeneratingReference }
+
+        let project = try XCTUnwrap(character.project)
+        project.baseModelName = ""
+        vm.generateReferenceImage(for: character)     // stops early: no model
+        XCTAssertNil(vm.referenceWarning, "an old warning doesn't outlive the next attempt")
+        project.baseModelName = "model.ckpt"
+
+        vm.localModelFilenames = { ["model.ckpt"] }
+        vm.generateReferenceImage(for: character)
+        XCTAssertNil(vm.referenceWarning, "a checked model clears the warning")
+        try await waitUntil { !vm.isGeneratingReference }
     }
 
     @MainActor
@@ -185,7 +276,7 @@ final class CharacterReferenceTests: XCTestCase {
         try await waitUntil { !vm.isGeneratingReference }
 
         XCTAssertTrue(provider.prompts.isEmpty)
-        XCTAssertEqual(vm.referenceError, DrawThingsError.connectionFailed("Draw Things is not reachable").localizedDescription)
+        XCTAssertEqual(vm.referenceError?.message, DrawThingsError.connectionFailed("Draw Things is not reachable").localizedDescription)
     }
 
     @MainActor
@@ -194,7 +285,7 @@ final class CharacterReferenceTests: XCTestCase {
         _ = container
         vm.generateReferenceImage(for: character)
         XCTAssertFalse(vm.isGeneratingReference)
-        XCTAssertEqual(vm.referenceError, "Please set a model in project settings")
+        XCTAssertEqual(vm.referenceError, .init(characterID: character.id, message: "Please set a model in project settings"))
         XCTAssertTrue(provider.prompts.isEmpty)
     }
 
@@ -204,7 +295,7 @@ final class CharacterReferenceTests: XCTestCase {
         _ = container
         vm.generateReferenceImage(for: character)
         XCTAssertFalse(vm.isGeneratingReference)
-        XCTAssertTrue(vm.referenceError?.contains("(Project settings)") ?? false, vm.referenceError ?? "nil")
+        XCTAssertTrue(vm.referenceError?.message.contains("(Project settings)") ?? false, vm.referenceError?.message ?? "nil")
         XCTAssertNil(vm.errorMessage)
         XCTAssertTrue(provider.prompts.isEmpty)
     }

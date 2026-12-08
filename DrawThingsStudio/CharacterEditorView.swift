@@ -57,8 +57,6 @@ struct CharacterEditorView: View {
             }
         }
         .frame(minWidth: 600, maxWidth: 600, minHeight: 500, maxHeight: 700)
-        // An error from an earlier reference generation (maybe for another character) is stale.
-        .onAppear { viewModel.referenceError = nil }
         .sheet(isPresented: $showingAppearanceEditor) {
             if let appearance = editingAppearance {
                 AppearanceEditorSheet(appearance: appearance)
@@ -214,20 +212,43 @@ struct CharacterEditorView: View {
             }
             .font(.caption)
             .buttonStyle(NeumorphicPlainButtonStyle())
-            .disabled(viewModel.isGenerating || viewModel.isGeneratingReference)
-            .help(viewModel.isGenerating
-                  ? "Wait for scene generation to finish"
-                  : "Generate a full-body reference image in the project's art style with Draw Things")
+            .disabled(generateDisabledReason != nil)
+            .help(generateDisabledReason
+                  ?? "Generate a full-body reference image in the project's art style with Draw Things")
             .accessibilityIdentifier("characterEditor_generateRef")
+            if let reason = generateDisabledReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundColor(.neuTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 130)
+            }
         }
-        if let error = viewModel.referenceError, !isGeneratingThisReference {
-            Text(error)
+        if let warning = viewModel.referenceWarning, warning.characterID == character.id {
+            Text(warning.message)
+                .font(.caption2)
+                .foregroundColor(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 130)
+                .accessibilityIdentifier("characterEditor_generateRefWarning")
+        }
+        if let error = viewModel.referenceError, error.characterID == character.id, !isGeneratingThisReference {
+            Text(error.message)
                 .font(.caption2)
                 .foregroundColor(.red)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: 130)
                 .accessibilityIdentifier("characterEditor_generateRefError")
         }
+    }
+
+    /// Why Generate is unavailable right now (nil = available).
+    private var generateDisabledReason: String? {
+        if viewModel.isGenerating { return "Wait for scene generation to finish" }
+        if viewModel.isGeneratingReference {
+            return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
+        }
+        return nil
     }
 
     // MARK: - Prompt Section
