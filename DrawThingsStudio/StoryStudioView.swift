@@ -51,17 +51,17 @@ struct StoryStudioView: View {
         .sheet(isPresented: $showingImportSheet) {
             StoryImportSheet { project in viewModel.selectProject(project) }
         }
-        .sheet(isPresented: $viewModel.showingCharacterEditor) {
+        .sheet(isPresented: $viewModel.showingCharacterEditor, onDismiss: viewModel.updateAssembledPrompt) {
             if let character = viewModel.editingCharacter {
                 CharacterEditorView(character: character, viewModel: viewModel)
             }
         }
-        .sheet(isPresented: $viewModel.showingSettingEditor) {
+        .sheet(isPresented: $viewModel.showingSettingEditor, onDismiss: viewModel.updateAssembledPrompt) {
             if let setting = viewModel.editingSetting {
                 SettingEditorSheet(setting: setting, viewModel: viewModel)
             }
         }
-        .sheet(isPresented: $viewModel.showingProjectSettings) {
+        .sheet(isPresented: $viewModel.showingProjectSettings, onDismiss: viewModel.updateAssembledPrompt) {
             if let project = viewModel.selectedProject {
                 ProjectSettingsSheet(project: project, viewModel: viewModel)
             }
