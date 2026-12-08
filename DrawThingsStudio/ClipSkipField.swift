@@ -12,7 +12,7 @@ struct ClipSkipField: View {
     @Binding var value: Int?
     var accessibilityIdentifier: String = "clipSkip"
 
-    static let range = 1...12
+    static let range = DrawThingsGenerationConfig.clipSkipRange
 
     private var stepperValue: Binding<Int> {
         Binding(
