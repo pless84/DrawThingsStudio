@@ -26,6 +26,7 @@ final class StoryImportViewModel: ObservableObject {
     static let artStylePresets = [
         "Manga, black and white ink, screentone",
         "Western comic, bold inks, flat colors",
+        "Illustrated comic, bold ink outlines, painterly cel shading, warm golden light, rich detail",
         "Graphic novel, painted",
         "Webtoon, clean lineart, soft colors"
     ]
