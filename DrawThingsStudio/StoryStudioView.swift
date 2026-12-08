@@ -15,6 +15,8 @@ struct StoryStudioView: View {
     @State private var showingImportSheet = false
     @State private var mode: StudioMode = .scenes
     @State private var comicVM: ComicLayoutViewModel?
+    /// Project waiting for the delete confirmation.
+    @State private var projectToDelete: StoryProject?
 
     enum StudioMode { case scenes, comic }
 
@@ -65,6 +67,17 @@ struct StoryStudioView: View {
             if let project = viewModel.selectedProject {
                 ProjectSettingsSheet(project: project, viewModel: viewModel)
             }
+        }
+        .alert(
+            "Delete Project?",
+            isPresented: Binding(get: { projectToDelete != nil }, set: { if !$0 { projectToDelete = nil } }),
+            presenting: projectToDelete
+        ) { project in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { viewModel.deleteProject(project) }
+                .accessibilityIdentifier("storyStudio_confirmDeleteProject")
+        } message: { project in
+            Text(StoryStudioViewModel.deleteConfirmationMessage(for: project))
         }
     }
 
@@ -139,6 +152,9 @@ struct StoryStudioView: View {
                         }
                         .buttonStyle(NeumorphicPlainButtonStyle())
                         .accessibilityIdentifier("storyStudio_project_\(project.name)")
+                        .contextMenu {
+                            Button("Delete…", role: .destructive) { projectToDelete = project }
+                        }
                     }
                 }
             }
@@ -242,6 +258,14 @@ struct StoryStudioView: View {
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("Close project")
                 .accessibilityIdentifier("storyStudio_closeProject")
+
+                Button(action: { projectToDelete = viewModel.selectedProject }) {
+                    Image(systemName: "trash")
+                        .foregroundColor(.neuTextSecondary)
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .help("Delete project")
+                .accessibilityIdentifier("storyStudio_deleteProject")
             }
             .padding(12)
 

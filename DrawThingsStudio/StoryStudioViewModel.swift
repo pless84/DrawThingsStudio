@@ -71,6 +71,8 @@ final class StoryStudioViewModel: ObservableObject {
     /// Starts reloading the local model list when it is unknown. Injectable for unit tests.
     var reloadLocalModels: () -> Void = { DrawThingsAssetManager.shared.reloadLocalModelsIfUnknown() }
     private var generationTask: Task<Void, Never>?
+    /// Project of the current scene/batch generation (deleting it cancels the run).
+    private var generationProjectID: UUID?
     /// Token of the current generation run. The clients ignore cancellation, so a cancelled run can
     /// still finish later; only the run whose token is current may write the trailing state.
     private var generationRunID = UUID()
@@ -124,15 +126,93 @@ final class StoryStudioViewModel: ObservableObject {
         logger.info("Created project: \(name)")
     }
 
+    /// Deletes the project with its chapters, scenes, characters, settings and comic pages, and
+    /// removes its generated scene images (PNG + JSON sidecar) from the Story Studio image folder.
+    /// A generation running for the project is cancelled first.
     func deleteProject(_ project: StoryProject) {
         guard let context = modelContext else { return }
+        if isGenerating && generationProjectID == project.id {
+            cancelGeneration()
+        }
+        let files = imageFilesToDelete(for: project, in: context)
         onProjectWillBeDeleted?(project)
         if selectedProject?.id == project.id {
             selectedProject = nil
             selectedChapter = nil
             selectedScene = nil
         }
+        let name = project.name
         context.delete(project)
+        // Save before removing files: an unsaved delete could come back (quit, crash) without images.
+        do {
+            try saveContext(context)
+        } catch {
+            context.rollback()
+            errorMessage = "Could not delete \"\(name)\": \(error.localizedDescription)"
+            logger.error("Deleting project \(name) failed: \(error.localizedDescription)")
+            return
+        }
+        removeFiles(files)
+        logger.info("Deleted project \(name) and \(files.count) image files")
+    }
+
+    /// Saves the store. Injectable for unit tests.
+    var saveContext: (ModelContext) throws -> Void = { try $0.save() }
+
+    /// Text for the delete confirmation: what goes with the project.
+    static func deleteConfirmationMessage(for project: StoryProject) -> String {
+        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
+        let variants = project.chapters.flatMap(\.scenes).flatMap(\.variants)
+        let files = Set(variants.compactMap(\.imagePath)).count
+        let stored = variants.filter { $0.imagePath == nil && $0.imageData != nil }.count
+        let pages = project.chapters.flatMap(\.pages).count
+        var parts = [
+            count(project.chapters.count, "chapter"), count(project.totalSceneCount, "scene"),
+            count(project.characters.count, "character"), count(project.settings.count, "setting")
+        ]
+        if pages > 0 { parts.append(count(pages, "comic page")) }
+        if stored > 0 { parts.append(count(stored, "stored image")) }
+        var text = "\"\(project.name)\" will be deleted with its " + parts.joined(separator: ", ") + "."
+        if files > 0 { text += " \(count(files, "generated image file")) will be removed from disk." }
+        return text + " This can't be undone."
+    }
+
+    /// The Story Studio image folder. Injectable for unit tests.
+    var storyImagesDirectory: () -> URL = { ImageStorageManager.shared.storyStudioDirectory }
+    /// Removes files (off the main actor; missing files are ignored). Injectable for unit tests.
+    var removeFiles: ([URL]) -> Void = { urls in
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for url in urls { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Image files of `project`'s variants, with their JSON sidecars: only files inside the
+    /// Story Studio image folder that no variant of another project still uses.
+    private func imageFilesToDelete(for project: StoryProject, in context: ModelContext) -> [URL] {
+        let variants = project.chapters.flatMap(\.scenes).flatMap(\.variants)
+        let paths = Set(variants.compactMap(\.imagePath))
+        guard !paths.isEmpty else { return [] }
+        let ownIDs = Set(variants.map(\.id))
+        // Only the path column: old variants keep their image inline, which must not be loaded.
+        // (A predicate on the optional path can't be turned into SQL and would throw an exception.)
+        var sharing = FetchDescriptor<SceneVariant>()
+        sharing.propertiesToFetch = [\.imagePath]
+        // If the lookup fails, keep every file rather than risk deleting a shared one.
+        guard let found = try? context.fetch(sharing) else { return [] }
+        let usedElsewhere = Set(found.filter { !ownIDs.contains($0.id) }.compactMap(\.imagePath))
+        return Self.imageFiles(paths: paths.subtracting(usedElsewhere), directory: storyImagesDirectory())
+    }
+
+    /// `paths` inside `directory` (after resolving `..` and symlinks), each with its `.json` sidecar.
+    static func imageFiles(paths: Set<String>, directory: URL) -> [URL] {
+        let dir = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = dir.hasSuffix("/") ? dir : dir + "/"
+        return paths.sorted().flatMap { path -> [URL] in
+            let url = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+            guard url.path.hasPrefix(prefix) else { return [] }
+            return [url, url.deletingPathExtension().appendingPathExtension("json")]
+        }
     }
 
     func selectProject(_ project: StoryProject) {
@@ -368,6 +448,7 @@ final class StoryStudioViewModel: ObservableObject {
 
         let runID = UUID()
         generationRunID = runID
+        generationProjectID = project.id
         // Project settings, characters or settings may have changed since the scene was
         // selected (e.g. a new art style); rebuild so the stored prompt isn't stale.
         updateAssembledPrompt()
@@ -587,6 +668,7 @@ final class StoryStudioViewModel: ObservableObject {
 
         let runID = UUID()
         generationRunID = runID
+        generationProjectID = project.id
         generationTask = Task {
             var failures = 0
             var lastError = ""

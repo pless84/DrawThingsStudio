@@ -130,7 +130,7 @@ struct StoryProjectLibraryView: View {
             }
         } message: {
             if let project = projectToDelete {
-                Text("Are you sure you want to delete \"\(project.name)\"? This will delete all chapters, scenes, characters, and settings. This action cannot be undone.")
+                Text(StoryStudioViewModel.deleteConfirmationMessage(for: project))
             }
         }
         .onAppear {
