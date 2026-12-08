@@ -628,6 +628,7 @@ final class ImageGenerationViewModel: ObservableObject {
         }
         config.resolutionDependentShift = modelConfig.resolutionDependentShift
         config.cfgZeroStar = modelConfig.cfgZeroStar
+        config.clipSkip = modelConfig.clipSkip
         syncSweepTexts()
     }
 

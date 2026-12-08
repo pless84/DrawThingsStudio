@@ -70,6 +70,7 @@ enum CharacterReference {
             config.refinerModel = refiner
             config.refinerStart = Double(project.baseRefinerStart ?? 0.7)
         }
+        config.clipSkip = project.baseClipSkip
         config.batchCount = 1
         config.batchSize = 1
         return config

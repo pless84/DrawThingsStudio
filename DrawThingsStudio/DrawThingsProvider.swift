@@ -86,6 +86,9 @@ struct DrawThingsGenerationConfig: Codable {
     var cfgZeroStar: Bool?
     var refinerModel: String
     var refinerStart: Double
+    /// CLIP layers to skip (1 = none). nil leaves Draw Things' default of 1.
+    /// SD 1.x/SDXL only; Illustrious/Pony-based SDXL models expect 2.
+    var clipSkip: Int?
 
     struct LoRAConfig: Codable {
         var file: String
@@ -118,7 +121,8 @@ struct DrawThingsGenerationConfig: Codable {
         resolutionDependentShift: Bool? = nil,
         cfgZeroStar: Bool? = nil,
         refinerModel: String = "",
-        refinerStart: Double = 0.7
+        refinerStart: Double = 0.7,
+        clipSkip: Int? = nil
     ) {
         self.width = width
         self.height = height
@@ -139,6 +143,7 @@ struct DrawThingsGenerationConfig: Codable {
         self.cfgZeroStar = cfgZeroStar
         self.refinerModel = refinerModel
         self.refinerStart = refinerStart
+        self.clipSkip = clipSkip
     }
 
     /// Convert to HTTP API request body dictionary
@@ -173,6 +178,10 @@ struct DrawThingsGenerationConfig: Codable {
         if !refinerModel.isEmpty {
             body["refiner_model"] = refinerModel
             body["refiner_start"] = refinerStart
+        }
+
+        if let clipSkip {
+            body["clip_skip"] = clipSkip
         }
 
         return body

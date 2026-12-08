@@ -426,6 +426,7 @@ struct ImageInspectorView: View {
         if let shift = meta.shift { imageGenViewModel.config.shift = shift }
         if let rm = meta.refinerModel, !rm.isEmpty { imageGenViewModel.config.refinerModel = rm }
         if let rs = meta.refinerStart { imageGenViewModel.config.refinerStart = rs }
+        imageGenViewModel.config.clipSkip = meta.clipSkip
 
         // Set LoRAs
         if meta.hasLoRAs {

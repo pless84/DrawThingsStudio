@@ -1358,6 +1358,11 @@ struct ProjectSettingsSheet: View {
                             .frame(width: 36)
                     }
                 }
+
+                ClipSkipField(
+                    value: Binding(get: { project.baseClipSkip }, set: { project.baseClipSkip = $0 }),
+                    accessibilityIdentifier: "projectSettings_clipSkip"
+                )
             }
 
             // Refiner model

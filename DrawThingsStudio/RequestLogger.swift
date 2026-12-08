@@ -74,6 +74,7 @@ final class RequestLogger {
         entry += "t5TextEncoder:            \(config.t5TextEncoder)\n"
         entry += "resolutionDependentShift: \(config.resolutionDependentShift)\n"
         entry += "cfgZeroStar:              \(config.cfgZeroStar)\n"
+        entry += "clipSkip:                 \(config.clipSkip)\n"
         entry += "stochasticSamplingGamma:  \(config.stochasticSamplingGamma)\n"
         if !config.loras.isEmpty {
             entry += "loras:\n"
