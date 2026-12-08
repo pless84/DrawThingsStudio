@@ -42,7 +42,8 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         return baseURL
     }
 
-    private let session: URLSession
+    /// Internal (not private) so unit tests can check its limits.
+    let session: URLSession
 
     // MARK: - LLMProvider Protocol
 
@@ -66,8 +67,9 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         self.apiKey = apiKey
 
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 300
+        config.timeoutIntervalForRequest = LLMGenerationOptions.standardTimeout
+        // Generation requests set their own wait (`LLMGenerationOptions.timeout`); this caps the total.
+        config.timeoutIntervalForResource = LLMGenerationOptions.maxRequestDuration
         self.session = URLSession(configuration: config)
     }
 
@@ -160,19 +162,13 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
 
     // MARK: - Generate Text
 
-    func generateText(prompt: String) async throws -> String {
-        try await generateText(prompt: prompt, model: defaultModel, options: .default)
-    }
-
-    func generateText(
-        prompt: String,
-        model: String,
-        options: LLMGenerationOptions = .default
-    ) async throws -> String {
+    /// The `chat/completions` request; waits `options.timeout` for the reply.
+    func chatCompletionRequest(prompt: String, model: String, options: LLMGenerationOptions) throws -> URLRequest {
         let url = try validatedBaseURL().appendingPathComponent("chat/completions")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = options.timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         addAuthHeader(to: &request)
 
@@ -188,6 +184,19 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         ]
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    func generateText(prompt: String) async throws -> String {
+        try await generateText(prompt: prompt, model: defaultModel, options: .default)
+    }
+
+    func generateText(
+        prompt: String,
+        model: String,
+        options: LLMGenerationOptions = .default
+    ) async throws -> String {
+        let request = try chatCompletionRequest(prompt: prompt, model: model, options: options)
 
         logger.debug("Generating text with model: \(model)")
 

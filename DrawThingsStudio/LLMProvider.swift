@@ -80,6 +80,13 @@ struct LLMGenerationOptions {
     var topP: Float = 0.9
     var maxTokens: Int = 500
     var stream: Bool = false
+    /// How long to wait for the reply (seconds without data). Without streaming nothing arrives
+    /// until the whole reply is generated, so long replies need a long wait.
+    var timeout: TimeInterval = LLMGenerationOptions.standardTimeout
+
+    static let standardTimeout: TimeInterval = 120
+    /// Upper limit for a whole request, however long it waits; must exceed every `timeout`.
+    static let maxRequestDuration: TimeInterval = 1200
 
     static let `default` = LLMGenerationOptions()
 
@@ -87,8 +94,9 @@ struct LLMGenerationOptions {
     static let precise = LLMGenerationOptions(temperature: 0.3, topP: 0.8, maxTokens: 400)
     /// Long structured (JSON) replies such as the story importer's cast and panel breakdowns: a
     /// chapter of 4-12 panels with dialogue runs to well over 1,000 tokens, so the 500-token default
-    /// would cut the JSON off mid-object.
-    static let structuredOutput = LLMGenerationOptions(temperature: 0.5, topP: 0.9, maxTokens: 8192)
+    /// would cut the JSON off mid-object. A large local model (e.g. 24-30B in LM Studio) can take
+    /// several minutes to write that much, so the wait is 10 minutes instead of 2.
+    static let structuredOutput = LLMGenerationOptions(temperature: 0.5, topP: 0.9, maxTokens: 8192, timeout: 600)
 }
 
 // MARK: - Prompt Styles
