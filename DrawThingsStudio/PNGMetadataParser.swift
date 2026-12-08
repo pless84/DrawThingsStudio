@@ -45,6 +45,7 @@ struct PNGMetadata {
     var loras: [PNGMetadataLoRA] = []
     var refinerModel: String?
     var refinerStart: Double?
+    var clipSkip: Int?
     var format: PNGMetadataFormat = .unknown
 
     /// Raw v2 config dictionary from Draw Things JSON (camelCase keys)
@@ -216,7 +217,7 @@ struct PNGMetadataParser {
     /// Negative prompt: negative text
     /// Steps: 50, Sampler: PLMS, CFG scale: 7, Seed: 158349270, Size: 512x512, Model: name
     /// ```
-    private static func parseA1111(_ text: String) -> PNGMetadata {
+    static func parseA1111(_ text: String) -> PNGMetadata {
         var meta = PNGMetadata(format: .a1111)
 
         // Split into prompt section and parameters line
@@ -258,6 +259,9 @@ struct PNGMetadataParser {
         }
         if let match = line.firstMatch(of: /CFG scale:\s*([\d.]+)/) {
             meta.guidanceScale = Double(match.1)
+        }
+        if let match = line.firstMatch(of: /Clip skip:\s*(\d+)/) {
+            meta.clipSkip = Int(match.1)
         }
         if let match = line.firstMatch(of: /Seed:\s*(-?\d+)/) {
             meta.seed = Int(match.1)
@@ -377,6 +381,7 @@ struct PNGMetadataParser {
         if let rm = json["refiner_model"] as? String, !rm.isEmpty { meta.refinerModel = rm }
         if let rs = json["refiner_start"] as? Double { meta.refinerStart = rs }
         else if let rs = json["refiner_start"] as? Float { meta.refinerStart = Double(rs) }
+        if let cs = json["clip_skip"] as? Int { meta.clipSkip = cs }
 
         // Store raw top-level for config export (mask_blur, profile.duration, etc.)
         meta.rawTopLevel = json
@@ -402,6 +407,7 @@ struct PNGMetadataParser {
                 if let rs = v2["refinerStart"] as? Double { meta.refinerStart = rs }
                 else if let rs = v2["refinerStart"] as? Float { meta.refinerStart = Double(rs) }
             }
+            if meta.clipSkip == nil, let cs = v2["clipSkip"] as? Int { meta.clipSkip = cs }
 
             // v2 loras with "file", "weight", "mode" keys
             if meta.loras.isEmpty, let v2Loras = v2["loras"] as? [[String: Any]] {

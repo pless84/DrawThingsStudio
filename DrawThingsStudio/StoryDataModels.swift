@@ -30,6 +30,8 @@ class StoryProject {
     var baseNegativePrompt: String?
     var baseRefinerModel: String?
     var baseRefinerStart: Float?
+    /// CLIP Skip for SD 1.x/SDXL models (nil = Draw Things default of 1). Additive, optional.
+    var baseClipSkip: Int?
 
     // Comic settings (additive, defaulted)
     var comicReadingRTL: Bool = false

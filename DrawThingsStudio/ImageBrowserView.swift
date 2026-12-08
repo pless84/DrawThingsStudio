@@ -452,6 +452,7 @@ struct ImageBrowserView: View {
                 imageGenViewModel.config.refinerModel = config.refinerModel
                 imageGenViewModel.config.refinerStart = config.refinerStart
             }
+            imageGenViewModel.config.clipSkip = config.clipSkip
         } else if let meta = image.pngMetadata {
             // PNG metadata fallback
             if let prompt = meta.prompt { imageGenViewModel.prompt = prompt }
@@ -472,6 +473,7 @@ struct ImageBrowserView: View {
             }
             if let rm = meta.refinerModel, !rm.isEmpty { imageGenViewModel.config.refinerModel = rm }
             if let rs = meta.refinerStart { imageGenViewModel.config.refinerStart = rs }
+            imageGenViewModel.config.clipSkip = meta.clipSkip
         }
 
         if sendImageToGenerate, let thumb = image.thumbnail {

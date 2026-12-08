@@ -1016,6 +1016,7 @@ struct ImageGenerationView: View {
             // Images
             HStack(spacing: 12) {
                 neuConfigField("Images", value: $viewModel.config.batchCount)
+                ClipSkipField(value: $viewModel.config.clipSkip, accessibilityIdentifier: "generate_clipSkip")
                 Spacer()
             }
 

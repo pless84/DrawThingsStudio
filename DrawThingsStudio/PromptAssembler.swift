@@ -56,6 +56,7 @@ struct AssembledPrompt {
             config.refinerModel = rm
             config.refinerStart = Double(project.baseRefinerStart ?? 0.7)
         }
+        config.clipSkip = project.baseClipSkip
 
         return config
     }
