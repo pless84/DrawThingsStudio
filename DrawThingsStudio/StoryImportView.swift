@@ -26,6 +26,7 @@ final class StoryImportViewModel: ObservableObject {
     static let artStylePresets = [
         "Manga, black and white ink, screentone",
         "Western comic, bold inks, flat colors",
+        "Illustrated comic, bold ink outlines, painterly cel shading, warm golden light, rich detail",
         "Graphic novel, painted",
         "Webtoon, clean lineart, soft colors"
     ]
@@ -436,18 +437,8 @@ struct StoryImportSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Art Style").font(.headline)
-                    HStack {
-                        TextField("Art style", text: $vm.artStyle)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("storyImport.artStyle")
-                        Menu {
-                            ForEach(StoryImportViewModel.artStylePresets, id: \.self) { style in
-                                Button(style) { vm.artStyle = style }
-                            }
-                        } label: { Image(systemName: "paintpalette") }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
+                    ArtStyleField(text: $vm.artStyle, placeholder: "Art style",
+                                  accessibilityID: "storyImport.artStyle")
                 }
             }
             if let message = vm.fileError {
@@ -737,5 +728,32 @@ private struct CommitTextField: View {
     private func commit() {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { text = value } else if trimmed != value { onCommit(trimmed) }
+    }
+}
+
+// MARK: - Art Style Field
+
+/// Art style text field with a menu of preset styles. Used when importing a story, creating a
+/// project and in project settings, so the presets are offered wherever the style is set.
+struct ArtStyleField: View {
+    @Binding var text: String
+    var placeholder = "Comic book, Watercolor..."
+    var accessibilityID = "artStyle"
+
+    var body: some View {
+        HStack {
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier(accessibilityID)
+            Menu {
+                ForEach(StoryImportViewModel.artStylePresets, id: \.self) { style in
+                    Button(style) { text = style }
+                }
+            } label: { Image(systemName: "paintpalette") }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Choose a preset art style")
+            .accessibilityIdentifier(accessibilityID + ".presets")
+        }
     }
 }

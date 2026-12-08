@@ -449,6 +449,9 @@ final class StoryStudioViewModel: ObservableObject {
         let runID = UUID()
         generationRunID = runID
         generationProjectID = project.id
+        // Project settings, characters or settings may have changed since the scene was
+        // selected (e.g. a new art style); rebuild so the stored prompt isn't stale.
+        updateAssembledPrompt()
         let prompt = editablePrompt.isEmpty ? nil : editablePrompt
         generationTask = Task {
             do {

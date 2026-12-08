@@ -53,17 +53,17 @@ struct StoryStudioView: View {
         .sheet(isPresented: $showingImportSheet) {
             StoryImportSheet { project in viewModel.selectProject(project) }
         }
-        .sheet(isPresented: $viewModel.showingCharacterEditor) {
+        .sheet(isPresented: $viewModel.showingCharacterEditor, onDismiss: viewModel.updateAssembledPrompt) {
             if let character = viewModel.editingCharacter {
                 CharacterEditorView(character: character, viewModel: viewModel)
             }
         }
-        .sheet(isPresented: $viewModel.showingSettingEditor) {
+        .sheet(isPresented: $viewModel.showingSettingEditor, onDismiss: viewModel.updateAssembledPrompt) {
             if let setting = viewModel.editingSetting {
                 SettingEditorSheet(setting: setting, viewModel: viewModel)
             }
         }
-        .sheet(isPresented: $viewModel.showingProjectSettings) {
+        .sheet(isPresented: $viewModel.showingProjectSettings, onDismiss: viewModel.updateAssembledPrompt) {
             if let project = viewModel.selectedProject {
                 ProjectSettingsSheet(project: project, viewModel: viewModel)
             }
@@ -915,8 +915,7 @@ struct NewProjectSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Art Style")
                             .font(.headline)
-                        TextField("Comic book, Watercolor...", text: $artStyle)
-                            .textFieldStyle(.roundedBorder)
+                        ArtStyleField(text: $artStyle, accessibilityID: "newProject.artStyle")
                     }
                 }
             }
@@ -1208,11 +1207,10 @@ struct ProjectSettingsSheet: View {
                     Text("Art Style")
                         .font(.subheadline)
                         .foregroundColor(.neuTextSecondary)
-                    TextField("Comic book, Watercolor...", text: Binding(
+                    ArtStyleField(text: Binding(
                         get: { project.artStyle ?? "" },
                         set: { project.artStyle = $0.isEmpty ? nil : $0 }
-                    ))
-                    .textFieldStyle(.roundedBorder)
+                    ), accessibilityID: "projectSettings.artStyle")
                     Text("Prepended to every scene prompt")
                         .font(.caption)
                         .foregroundColor(.neuTextSecondary)
