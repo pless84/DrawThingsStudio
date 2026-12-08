@@ -35,9 +35,23 @@ final class StoryImportViewModel: ObservableObject {
     @Published var lorebookText = ""
     @Published var projectName = ""
     @Published var artStyle = StoryImportViewModel.artStylePresets[0]
-    @Published var phase: Phase = .input
+    @Published var phase: Phase = .input {
+        didSet { if case .running = phase { stepStartedAt = Date() } }
+    }
     /// Chapter currently being re-run (phase stays `.review`).
-    @Published var rerunningChapterID: UUID?
+    @Published var rerunningChapterID: UUID? {
+        didSet { if rerunningChapterID != nil { stepStartedAt = Date() } }
+    }
+    /// When the current LLM request (import step or chapter re-run) started.
+    @Published private(set) var stepStartedAt: Date?
+
+    /// "Still waiting" line for a slow model; nil for the first 10 seconds.
+    static func waitingText(elapsed: TimeInterval) -> String? {
+        guard elapsed >= 10 else { return nil }
+        let seconds = Int(elapsed)
+        let time = seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(String(format: "%02d", seconds % 60)) s"
+        return "Waiting for the model: \(time). Large local models can take several minutes per chapter."
+    }
     /// Non-fatal error from a chapter re-run.
     @Published var rerunError: String?
     /// Error from the last "Open file…" (cleared by a later successful load).
@@ -474,6 +488,22 @@ struct StoryImportSheet: View {
         vm.loadFile(from: url, into: target)
     }
 
+    /// Ticks once a second while a request runs, so a slow model doesn't look stuck.
+    @ViewBuilder private var waitingLine: some View {
+        if let started = vm.stepStartedAt {
+            TimelineView(.periodic(from: started, by: 1)) { context in
+                if let text = StoryImportViewModel.waitingText(elapsed: context.date.timeIntervalSince(started)) {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundColor(.neuTextSecondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360)
+                        .accessibilityIdentifier("storyImport.waiting")
+                }
+            }
+        }
+    }
+
     private func runningView(done: Int, total: Int) -> some View {
         VStack(spacing: 16) {
             Spacer()
@@ -482,6 +512,7 @@ struct StoryImportSheet: View {
             Text("Analyzing… \(done) / \(total)")
                 .foregroundColor(.neuTextSecondary)
                 .accessibilityIdentifier("storyImport.progress")
+            waitingLine
             Button("Cancel") { vm.cancel() }
                 .accessibilityIdentifier("storyImport.cancel")
             Spacer()
@@ -506,6 +537,9 @@ struct StoryImportSheet: View {
                     defaultsSection
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if vm.rerunningChapterID != nil {
+                waitingLine
             }
             if let err = vm.rerunError {
                 Text(err).font(.callout).foregroundColor(.red)

@@ -162,8 +162,14 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
 
     // MARK: - Generate Text
 
-    /// The `chat/completions` request; waits `options.timeout` for the reply.
-    func chatCompletionRequest(prompt: String, model: String, options: LLMGenerationOptions) throws -> URLRequest {
+    /// The `chat/completions` request; waits `options.timeout` for the reply
+    /// (for a stream, for each piece of it).
+    func chatCompletionRequest(
+        messages: [ChatMessage],
+        model: String,
+        options: LLMGenerationOptions,
+        stream: Bool = false
+    ) throws -> URLRequest {
         let url = try validatedBaseURL().appendingPathComponent("chat/completions")
 
         var request = URLRequest(url: url)
@@ -174,17 +180,24 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
 
         let body: [String: Any] = [
             "model": model,
-            "messages": [
-                ["role": "user", "content": prompt]
-            ],
+            "messages": messages.map { ["role": $0.role, "content": $0.content] },
             "temperature": options.temperature,
             "top_p": options.topP,
             "max_tokens": options.maxTokens,
-            "stream": false
+            "stream": stream
         ]
 
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
+    }
+
+    func chatCompletionRequest(
+        prompt: String,
+        model: String,
+        options: LLMGenerationOptions,
+        stream: Bool = false
+    ) throws -> URLRequest {
+        try chatCompletionRequest(messages: [.user(prompt)], model: model, options: options, stream: stream)
     }
 
     func generateText(prompt: String) async throws -> String {
@@ -237,25 +250,7 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         options: LLMGenerationOptions = .default,
         onToken: @escaping (String) -> Void
     ) async throws -> String {
-        let url = try validatedBaseURL().appendingPathComponent("chat/completions")
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        addAuthHeader(to: &request)
-
-        let body: [String: Any] = [
-            "model": model,
-            "messages": [
-                ["role": "user", "content": prompt]
-            ],
-            "temperature": options.temperature,
-            "top_p": options.topP,
-            "max_tokens": options.maxTokens,
-            "stream": true
-        ]
-
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let request = try chatCompletionRequest(prompt: prompt, model: model, options: options, stream: true)
 
         logger.debug("Starting streaming generation with model: \(model)")
 
@@ -354,23 +349,7 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         model: String? = nil,
         options: LLMGenerationOptions = .default
     ) async throws -> String {
-        let url = try validatedBaseURL().appendingPathComponent("chat/completions")
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        addAuthHeader(to: &request)
-
-        let body: [String: Any] = [
-            "model": model ?? defaultModel,
-            "messages": messages.map { ["role": $0.role, "content": $0.content] },
-            "temperature": options.temperature,
-            "top_p": options.topP,
-            "max_tokens": options.maxTokens,
-            "stream": false
-        ]
-
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let request = try chatCompletionRequest(messages: messages, model: model ?? defaultModel, options: options)
 
         let (data, response) = try await session.data(for: request)
 
