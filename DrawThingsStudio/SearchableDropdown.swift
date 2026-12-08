@@ -159,7 +159,9 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
                 .shadow(color: .black.opacity(0.1), radius: 4, x: 0, y: 2)
                 .onAppear {
-                    isSearchFocused = true
+                    // Focus set while the field is still appearing is ignored, so typing
+                    // would go to the previously focused field. Set it on the next turn.
+                    DispatchQueue.main.async { isSearchFocused = true }
                 }
             }
         }
