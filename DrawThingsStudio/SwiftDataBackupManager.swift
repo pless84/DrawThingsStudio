@@ -71,11 +71,16 @@ final class SwiftDataBackupManager {
 
     private let logger = Logger(subsystem: "com.drawthingsstudio", category: "backup")
 
-    let backupDirectory: URL = {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return appSupport.appendingPathComponent("DrawThingsStudio/Backup", isDirectory: true)
-    }()
+    let backupDirectory: URL
+
+    /// `backupDirectory` is for tests; the app uses Application Support/DrawThingsStudio/Backup.
+    init(backupDirectory: URL? = nil) {
+        self.backupDirectory = backupDirectory ?? {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            return appSupport.appendingPathComponent("DrawThingsStudio/Backup", isDirectory: true)
+        }()
+    }
 
     private var presetsURL: URL { backupDirectory.appendingPathComponent("config_presets.json") }
     private var workflowsURL: URL { backupDirectory.appendingPathComponent("saved_workflows.json") }
@@ -235,8 +240,8 @@ final class SwiftDataBackupManager {
 
     private var characterLibraryURL: URL { backupDirectory.appendingPathComponent("character_library.json") }
 
+    /// Also written when empty, so characters deleted from Character Studio aren't restored.
     func backupCharacterLibrary(_ characters: [StoryCharacter]) {
-        guard !characters.isEmpty else { return }
         do {
             try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
         } catch {

@@ -549,6 +549,10 @@ struct StoryStudioView: View {
                     }
                     if CharacterLibrary.source(of: character, in: libraryCharacters) != nil {
                         Button("Update from Character Studio…") { characterToUpdate = character }
+                    } else if let match = CharacterLibrary.sameNamed(as: character, in: libraryCharacters) {
+                        Button("Link to \(match.name) in Character Studio") {
+                            CharacterLibrary.addToLibrary(character, in: modelContext)
+                        }
                     } else {
                         Button("Add to Character Studio") {
                             CharacterLibrary.addToLibrary(character, in: modelContext)

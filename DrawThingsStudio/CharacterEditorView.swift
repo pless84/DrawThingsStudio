@@ -257,7 +257,10 @@ struct CharacterEditorView: View {
         if viewModel.isGeneratingReference {
             return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
         }
-        if character.project == nil && styleProject == nil { return "Choose a story style above first" }
+        // Character Studio passes the chosen story, or none when there are no stories.
+        if character.project == nil && styleProject == nil {
+            return "Create a story first: Generate uses a story's art style and model"
+        }
         return nil
     }
 

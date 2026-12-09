@@ -214,6 +214,101 @@ final class CharacterLibraryTests: XCTestCase {
         XCTAssertEqual(restored.name, "Jack")
     }
 
+    // MARK: - Same name, one Character Studio character
+
+    func testSeedLinksSameNamedCharactersToOneStudioCharacter() throws {
+        let p1 = makeProject("A"), p2 = makeProject("B")
+        let maya1 = makeStoryCharacter("Maya", in: p1)
+        let maya2 = makeStoryCharacter(" maya ", in: p2)
+        let jack = makeStoryCharacter("Jack", in: p2)
+
+        XCTAssertEqual(CharacterLibrary.seedIfNeeded(in: context, defaults: defaults), 3)
+
+        let library = CharacterLibrary.libraryCharacters(in: context)
+        XCTAssertEqual(library.map(\.name), ["Jack", "Maya"])
+        let studioMaya = try XCTUnwrap(library.first { $0.name == "Maya" })
+        XCTAssertEqual(maya1.libraryCharacterId, studioMaya.id)
+        XCTAssertEqual(maya2.libraryCharacterId, studioMaya.id)
+        XCTAssertEqual(jack.libraryCharacterId, library.first { $0.name == "Jack" }?.id)
+    }
+
+    func testAddToLibraryLinksToSameNamedStudioCharacter() {
+        let project = makeProject()
+        let studioMaya = CharacterLibrary.newLibraryCharacter(name: "Maya", in: context)
+        studioMaya.promptFragment = "studio look"
+        let storyMaya = makeStoryCharacter("MAYA", in: project)
+
+        XCTAssertEqual(CharacterLibrary.sameNamed(as: storyMaya,
+                                                  in: CharacterLibrary.libraryCharacters(in: context))?.id,
+                       studioMaya.id)
+        let result = CharacterLibrary.addToLibrary(storyMaya, in: context)
+
+        XCTAssertEqual(result.id, studioMaya.id)
+        XCTAssertEqual(storyMaya.libraryCharacterId, studioMaya.id)
+        XCTAssertEqual(CharacterLibrary.libraryCharacters(in: context).count, 1)
+        XCTAssertEqual(studioMaya.promptFragment, "studio look", "linking doesn't overwrite Character Studio")
+        XCTAssertEqual(storyMaya.promptFragment, "MAYA look", "nor the story")
+    }
+
+    // MARK: - Default appearance
+
+    func testUpdateLeavesOneDefaultAppearance() throws {
+        let project = makeProject()
+        let maya = CharacterLibrary.newLibraryCharacter(name: "Maya", in: context)
+        addAppearance("Party", to: maya, prompt: "dress").isDefault = true
+        let copy = CharacterLibrary.addToProject(maya, project: project, in: context)
+        let pyjamas = addAppearance("Pyjamas", to: copy, prompt: "pyjamas")
+        pyjamas.isDefault = true
+
+        CharacterLibrary.update(copy, from: maya, in: context)
+
+        XCTAssertEqual(copy.appearances.filter(\.isDefault).map(\.name), ["Party"])
+        XCTAssertEqual(copy.defaultAppearance?.name, "Party")
+    }
+
+    func testUpdateKeepsStoryDefaultWhenSourceHasNone() {
+        let project = makeProject()
+        let maya = CharacterLibrary.newLibraryCharacter(name: "Maya", in: context)
+        let copy = CharacterLibrary.addToProject(maya, project: project, in: context)
+        addAppearance("Pyjamas", to: copy, prompt: "pyjamas").isDefault = true
+
+        CharacterLibrary.update(copy, from: maya, in: context)
+
+        XCTAssertEqual(copy.appearances.filter(\.isDefault).map(\.name), ["Pyjamas"])
+    }
+
+    // MARK: - Backup file
+
+    func testLibraryBackupFileRestoresAndEmptyBackupRestoresNothing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("charlib-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let manager = SwiftDataBackupManager(backupDirectory: dir)
+        let maya = CharacterLibrary.newLibraryCharacter(name: "Maya", in: context)
+        maya.loraFilename = "maya.ckpt"
+        _ = addAppearance("Party", to: maya, prompt: "dress")
+        manager.backupCharacterLibrary([maya])
+
+        let fresh = ModelContext(try ModelContainer(
+            for: AppSchema.schema,
+            configurations: [ModelConfiguration(schema: AppSchema.schema, isStoredInMemoryOnly: true)]))
+        XCTAssertEqual(manager.restoreCharacterLibrary(into: fresh, existing: []), 1)
+        let restored = try XCTUnwrap(CharacterLibrary.libraryCharacters(in: fresh).first)
+        XCTAssertEqual(restored.id, maya.id)
+        XCTAssertTrue(restored.isInLibrary)
+        XCTAssertNil(restored.project)
+        XCTAssertEqual(restored.loraFilename, "maya.ckpt")
+        XCTAssertEqual(restored.appearances.map(\.promptOverride), ["dress"])
+        // Already there: not restored twice.
+        XCTAssertEqual(manager.restoreCharacterLibrary(into: fresh, existing: [restored]), 0)
+
+        // Deleting every character must not leave them in the backup.
+        manager.backupCharacterLibrary([])
+        let another = ModelContext(try ModelContainer(
+            for: AppSchema.schema,
+            configurations: [ModelConfiguration(schema: AppSchema.schema, isStoredInMemoryOnly: true)]))
+        XCTAssertEqual(manager.restoreCharacterLibrary(into: another, existing: []), 0)
+    }
+
     func testDeleteMessageMentionsStoryCopies() {
         XCTAssertFalse(CharacterStudioView.deleteMessage(name: "Maya", storyCount: 0).contains("keep"))
         XCTAssertTrue(CharacterStudioView.deleteMessage(name: "Maya", storyCount: 1).contains("keeps its own copy"))

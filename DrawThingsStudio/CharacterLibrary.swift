@@ -47,9 +47,26 @@ enum CharacterLibrary {
         return character
     }
 
-    /// Copies a story character into Character Studio and links the story character to the copy.
+    /// The Character Studio character with the same name (ignoring case and outer spaces).
+    static func sameNamed(as character: StoryCharacter, in library: [StoryCharacter]) -> StoryCharacter? {
+        let name = normalized(character.name)
+        guard !name.isEmpty else { return nil }
+        return library.first { $0.id != character.id && normalized($0.name) == name }
+    }
+
+    private static func normalized(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Puts a story character into Character Studio and links it there. If Character Studio
+    /// already has a character of that name, the story character is linked to it instead of
+    /// being copied, so the same character never appears twice.
     @discardableResult
     static func addToLibrary(_ storyCharacter: StoryCharacter, in context: ModelContext) -> StoryCharacter {
+        if let existing = sameNamed(as: storyCharacter, in: libraryCharacters(in: context)) {
+            storyCharacter.libraryCharacterId = existing.id
+            return existing
+        }
         let copy = StoryCharacter(name: storyCharacter.name)
         copy.isInLibrary = true
         context.insert(copy)
@@ -102,6 +119,7 @@ enum CharacterLibrary {
         target.preferredSeed = source.preferredSeed
 
         let existing = target.appearances
+        let sourceDefault = source.sortedAppearances.first { $0.isDefault }?.name
         for appearance in source.sortedAppearances {
             let match = existing.first { $0.name == appearance.name }
             let copy = match ?? {
@@ -121,6 +139,12 @@ enum CharacterLibrary {
             copy.isDefault = appearance.isDefault
             copy.sortOrder = appearance.sortOrder
         }
+        // Only one default: the source's, when it has one.
+        if let sourceDefault {
+            for appearance in target.appearances where appearance.name != sourceDefault {
+                appearance.isDefault = false
+            }
+        }
     }
 
     // MARK: - Deleting
@@ -136,8 +160,8 @@ enum CharacterLibrary {
 
     // MARK: - First launch
 
-    /// Once: copies every story character that isn't linked yet into Character Studio.
-    /// Returns how many were copied.
+    /// Once: puts every story character that isn't linked yet into Character Studio (same-named
+    /// characters share one Character Studio character). Returns how many were linked.
     @discardableResult
     static func seedIfNeeded(in context: ModelContext, defaults: UserDefaults = .standard) -> Int {
         guard !defaults.bool(forKey: seededKey) else { return 0 }
