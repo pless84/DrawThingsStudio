@@ -99,10 +99,16 @@ final class LoRAThumbnailTests: XCTestCase {
 
     // MARK: - Request
 
-    func testPromptPrefersTriggerThenSubjectThenName() {
-        XCTAssertEqual(LoRAPreview.prompt(style: "comic style", triggerWord: "sfmara", subject: "Maya",
+    func testPromptHasTriggerThenSubjectElseName() {
+        XCTAssertEqual(LoRAPreview.prompt(style: "comic style", triggerWord: "sfmara", subject: "young woman, dark curls",
                                           displayName: "sf mara"),
-                       "comic style, \(LoRAPreview.framing), sfmara")
+                       "comic style, \(LoRAPreview.framing), sfmara, young woman, dark curls")
+        XCTAssertEqual(LoRAPreview.prompt(style: "", triggerWord: "sfmara", subject: nil, displayName: "sf mara"),
+                       "\(LoRAPreview.framing), sfmara")
+        // Not repeated when the description already has it.
+        XCTAssertEqual(LoRAPreview.prompt(style: "", triggerWord: "amjack", subject: "AMJACK, 42 years old",
+                                          displayName: "am jack"),
+                       "\(LoRAPreview.framing), AMJACK, 42 years old")
         XCTAssertEqual(LoRAPreview.prompt(style: "", triggerWord: " ", subject: "amjack, 42 years old",
                                           displayName: "am jack"),
                        "\(LoRAPreview.framing), amjack, 42 years old")
@@ -197,7 +203,7 @@ final class LoRAThumbnailTests: XCTestCase {
         XCTAssertNil(generator.generatingFile)
         XCTAssertTrue(store.hasThumbnail(for: "sf_mara_lora_f16.ckpt"))
         XCTAssertFalse(store.hasThumbnail(for: "other.ckpt"))
-        XCTAssertEqual(provider.prompts, ["comic style, \(LoRAPreview.framing), sfmara"])
+        XCTAssertEqual(provider.prompts, ["comic style, \(LoRAPreview.framing), sfmara, Maya"])
         XCTAssertEqual(provider.configs.first?.loras.map(\.file), ["sf_mara_lora_f16.ckpt"])
         XCTAssertNil(generator.errors["sf_mara_lora_f16.ckpt"])
     }

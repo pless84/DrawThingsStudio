@@ -101,13 +101,19 @@ enum LoRAPreview {
     static let framing = "solo, portrait, upper body, looking at viewer, plain light grey background"
     static let seed = 42
 
-    /// Style, framing, then the trigger word; without one, `subject` (e.g. the character's
-    /// description) or the LoRA's display name.
+    /// Style, framing, the trigger word, then `subject` (e.g. the character's description), so
+    /// the preview looks like the character. The trigger is left out when `subject` already
+    /// contains it; the LoRA's display name is used when there is neither.
     static func prompt(style: String, triggerWord: String?, subject: String?, displayName: String) -> String {
-        let who = [triggerWord, subject].lazy
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty } ?? displayName
-        return [style.trimmingCharacters(in: .whitespacesAndNewlines), framing, who]
+        let trigger = triggerWord?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subject = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var who = [String]()
+        if !trigger.isEmpty, subject.range(of: trigger, options: .caseInsensitive) == nil {
+            who.append(trigger)
+        }
+        if !subject.isEmpty { who.append(subject) }
+        if who.isEmpty { who.append(displayName) }
+        return ([style.trimmingCharacters(in: .whitespacesAndNewlines), framing] + who)
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
     }
