@@ -593,6 +593,7 @@ struct SettingsView: View {
                         Text("Generate Image").tag("generateImage")
                         Text("Workflow Builder").tag("workflow")
                         Text("Story Studio").tag("storyStudio")
+                        Text("Character Studio").tag("characterStudio")
                         Text("DT Projects").tag("projectBrowser")
                     }
                     .accessibilityIdentifier("settings_defaultViewPicker")

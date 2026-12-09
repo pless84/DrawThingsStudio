@@ -11,6 +11,10 @@ import SwiftData
 struct CharacterEditorView: View {
     @Bindable var character: StoryCharacter
     @ObservedObject var viewModel: StoryStudioViewModel
+    /// Story whose art style and model a Character Studio character's reference uses.
+    var styleProject: StoryProject? = nil
+    /// Shown inside Character Studio instead of as a sheet: no Done button, flexible size.
+    var isEmbedded = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var showingAppearanceEditor = false
@@ -18,20 +22,22 @@ struct CharacterEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Header
-            HStack {
-                Text("Character Editor")
-                    .font(.title2)
-                    .fontWeight(.semibold)
-                Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(NeumorphicButtonStyle(isProminent: true))
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("characterEditor_done")
-            }
-            .padding(20)
+            if !isEmbedded {
+                // Header
+                HStack {
+                    Text("Character Editor")
+                        .font(.title2)
+                        .fontWeight(.semibold)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .buttonStyle(NeumorphicButtonStyle(isProminent: true))
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("characterEditor_done")
+                }
+                .padding(20)
 
-            Divider()
+                Divider()
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -56,7 +62,8 @@ struct CharacterEditorView: View {
                 .padding(20)
             }
         }
-        .frame(minWidth: 600, maxWidth: 600, minHeight: 500, maxHeight: 700)
+        .frame(minWidth: isEmbedded ? 480 : 600, maxWidth: isEmbedded ? .infinity : 600,
+               minHeight: isEmbedded ? 300 : 500, maxHeight: isEmbedded ? .infinity : 700)
         .sheet(isPresented: $showingAppearanceEditor) {
             if let appearance = editingAppearance {
                 AppearanceEditorSheet(appearance: appearance)
@@ -206,7 +213,7 @@ struct CharacterEditorView: View {
                 .accessibilityIdentifier("characterEditor_cancelGenerateRef")
         } else {
             Button {
-                viewModel.generateReferenceImage(for: character)
+                viewModel.generateReferenceImage(for: character, styleProject: styleProject)
             } label: {
                 Label("Generate", systemImage: "wand.and.stars")
             }
@@ -214,7 +221,9 @@ struct CharacterEditorView: View {
             .buttonStyle(NeumorphicPlainButtonStyle())
             .disabled(generateDisabledReason != nil)
             .help(generateDisabledReason
-                  ?? "Generate a full-body reference image in the project's art style with Draw Things")
+                  ?? (character.project == nil
+                      ? "Generate a full-body reference image in the chosen story's art style with Draw Things"
+                      : "Generate a full-body reference image in the project's art style with Draw Things"))
             .accessibilityIdentifier("characterEditor_generateRef")
             if let reason = generateDisabledReason {
                 Text(reason)
@@ -248,6 +257,7 @@ struct CharacterEditorView: View {
         if viewModel.isGeneratingReference {
             return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
         }
+        if character.project == nil && styleProject == nil { return "Choose a story style above first" }
         return nil
     }
 

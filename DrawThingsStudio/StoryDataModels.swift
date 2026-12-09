@@ -130,6 +130,11 @@ class StoryCharacter {
     var sortOrder: Int
     var createdAt: Date
 
+    /// Lives in Character Studio (no project) rather than in a story.
+    var isInLibrary: Bool = false
+    /// For a story character: the Character Studio character it was copied from.
+    var libraryCharacterId: UUID?
+
     // Relationships
     var project: StoryProject?
 
