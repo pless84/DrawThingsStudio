@@ -148,6 +148,13 @@ struct PromptAssembler {
             fragments.append(suffix)
         }
 
+        // A lone character gets "solo" so the model doesn't add a second person.
+        // It goes right after the art style, where early tokens weigh more.
+        if needsSoloTag(scene: scene, characterMap: characterMap, fragments: fragments) {
+            let hasArtStyle = !(project.artStyle ?? "").isEmpty
+            fragments.insert(soloTag, at: hasArtStyle ? 1 : 0)
+        }
+
         let positivePrompt = fragments
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
@@ -183,6 +190,26 @@ struct PromptAssembler {
             loras: collectLoRAs(scene: scene, characterMap: characterMap),
             sourceImage: nil
         )
+    }
+
+    // MARK: - Solo Tag
+
+    static let soloTag = "solo"
+
+    /// True when exactly one of the scene's characters exists in the project and
+    /// no fragment already says "solo" as a whole word.
+    static func needsSoloTag(
+        scene: StoryScene,
+        characterMap: [UUID: StoryCharacter],
+        fragments: [String]
+    ) -> Bool {
+        let resolved = scene.characterPresences.filter { characterMap[$0.characterId] != nil }
+        guard resolved.count == 1 else { return false }
+        return !fragments.contains { fragment in
+            fragment.lowercased()
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                .contains(Substring(soloTag))
+        }
     }
 
     // MARK: - Character Fragment Building
