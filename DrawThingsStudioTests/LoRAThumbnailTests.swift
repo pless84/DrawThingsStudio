@@ -1,0 +1,223 @@
+import XCTest
+import AppKit
+@testable import DrawThingsStudio
+
+private final class PreviewProvider: DrawThingsProvider {
+    var transport: DrawThingsTransport { .http }
+    var connected = true
+    var failure: Error?
+    var prompts: [String] = []
+    var configs: [DrawThingsGenerationConfig] = []
+
+    func checkConnection() async -> Bool { connected }
+    func generateImage(prompt: String, sourceImage: NSImage?, mask: NSImage?,
+                       config: DrawThingsGenerationConfig,
+                       onProgress: ((GenerationProgress) -> Void)?) async throws -> [NSImage] {
+        prompts.append(prompt)
+        configs.append(config)
+        if let failure { throw failure }
+        return [makeImage(width: 832, height: 1216)]
+    }
+    func fetchModels() async throws -> [DrawThingsModel] { [] }
+    func fetchLoRAs() async throws -> [DrawThingsLoRA] { [] }
+}
+
+private func makeImage(width: Int, height: Int) -> NSImage {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                               bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.red.setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    let image = NSImage(size: NSSize(width: width, height: height))
+    image.addRepresentation(rep)
+    return image
+}
+
+@MainActor
+final class LoRAThumbnailTests: XCTestCase {
+
+    private var dir: URL!
+
+    override func setUp() {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("lorathumbs-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func baseConfig(model: String = "arthemycomics_v80_f16.ckpt") -> DrawThingsGenerationConfig {
+        var c = DrawThingsGenerationConfig()
+        c.model = model
+        c.width = 1216
+        c.height = 832
+        c.sampler = "Euler A"
+        c.steps = 28
+        c.loras = [.init(file: "other_lora.ckpt", weight: 0.5)]
+        c.seed = 7
+        c.batchCount = 4
+        return c
+    }
+
+    // MARK: - Store
+
+    func testFileNameCannotEscapeTheFolder() {
+        XCTAssertEqual(LoRAThumbnailStore.fileName(for: "sf_mara_lora_f16.ckpt"), "sf_mara_lora_f16.ckpt.png")
+        XCTAssertEqual(LoRAThumbnailStore.fileName(for: "../a/b:c.ckpt"), ".._a_b_c.ckpt.png")
+    }
+
+    func testSaveScalesDownAndLoadsAgain() throws {
+        let store = LoRAThumbnailStore(directory: dir)
+        XCTAssertNil(store.image(for: "maya.ckpt"))
+        let before = store.revision
+
+        try store.save(makeImage(width: 832, height: 1216), for: "maya.ckpt")
+
+        XCTAssertGreaterThan(store.revision, before)
+        XCTAssertTrue(store.hasThumbnail(for: "maya.ckpt"))
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: store.url(for: "maya.ckpt"))))
+        XCTAssertEqual(rep.pixelsHigh, 384)
+        XCTAssertEqual(rep.pixelsWide, 263)
+        // A fresh store reads it from disk.
+        XCTAssertTrue(LoRAThumbnailStore(directory: dir).hasThumbnail(for: "maya.ckpt"))
+
+        store.remove(for: "maya.ckpt")
+        XCTAssertFalse(store.hasThumbnail(for: "maya.ckpt"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.url(for: "maya.ckpt").path))
+    }
+
+    func testSmallImageIsNotEnlarged() throws {
+        let store = LoRAThumbnailStore(directory: dir)
+        try store.save(makeImage(width: 100, height: 150), for: "small.ckpt")
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: store.url(for: "small.ckpt"))))
+        XCTAssertEqual(rep.pixelsWide, 100)
+        XCTAssertEqual(rep.pixelsHigh, 150)
+    }
+
+    // MARK: - Request
+
+    func testPromptPrefersTriggerThenSubjectThenName() {
+        XCTAssertEqual(LoRAPreview.prompt(style: "comic style", triggerWord: "sfmara", subject: "Maya",
+                                          displayName: "sf mara"),
+                       "comic style, \(LoRAPreview.framing), sfmara")
+        XCTAssertEqual(LoRAPreview.prompt(style: "", triggerWord: " ", subject: "amjack, 42 years old",
+                                          displayName: "am jack"),
+                       "\(LoRAPreview.framing), amjack, 42 years old")
+        XCTAssertEqual(LoRAPreview.prompt(style: "  ", triggerWord: nil, subject: nil, displayName: "am jack"),
+                       "\(LoRAPreview.framing), am jack")
+    }
+
+    func testConfigUsesOnlyThisLoRAInAPortraitFrame() {
+        let config = LoRAPreview.config(loraFile: "sf_mara_lora_f16.ckpt", weight: 0.8, base: baseConfig())
+        XCTAssertEqual(config.loras.map(\.file), ["sf_mara_lora_f16.ckpt"])
+        XCTAssertEqual(config.loras.first?.weight, 0.8)
+        XCTAssertEqual(config.seed, LoRAPreview.seed)
+        XCTAssertEqual(config.batchCount, 1)
+        XCTAssertEqual(config.batchSize, 1)
+        XCTAssertEqual(config.model, "arthemycomics_v80_f16.ckpt")
+        XCTAssertEqual(config.sampler, "Euler A")
+        XCTAssertEqual(config.steps, 28)
+        XCTAssertEqual(config.width, 832)
+        XCTAssertEqual(config.height, 1216)
+    }
+
+    func testConfigCapsHugeOutputs() {
+        var base = baseConfig()
+        base.width = 4096
+        base.height = 4096
+        let config = LoRAPreview.config(loraFile: "a.ckpt", weight: 1, base: base)
+        XCTAssertLessThanOrEqual(config.width * config.height, 1024 * 1536)
+        XCTAssertEqual(config.width % 64, 0)
+        XCTAssertEqual(config.height % 64, 0)
+    }
+
+    func testBaseConfigFromStory() {
+        let project = StoryProject(name: "P")
+        project.baseModelName = "arthemycomics_v80_f16.ckpt"
+        project.baseSampler = "Euler A"
+        project.baseSteps = 28
+        project.baseClipSkip = 2
+        project.baseNegativePrompt = "lowres"
+        let config = LoRAPreview.baseConfig(project: project)
+        XCTAssertEqual(config.model, "arthemycomics_v80_f16.ckpt")
+        XCTAssertEqual(config.sampler, "Euler A")
+        XCTAssertEqual(config.steps, 28)
+        XCTAssertEqual(config.clipSkip, 2)
+        XCTAssertEqual(config.negativePrompt, "lowres")
+        XCTAssertTrue(config.loras.isEmpty)
+    }
+
+    // MARK: - Trigger words
+
+    func testMetadataReadsDrawThingsLoRAJSON() throws {
+        let json = """
+        [{"file":"sf_mara_lora_f16.ckpt","name":"sf_mara","prefix":"sfmara","version":"sdxl_base_v0.9"},
+         {"file":"am_jack_lora_f16.ckpt","name":"am_jack","prefix":""},
+         {"name":"no file"}]
+        """
+        let meta = try XCTUnwrap(DrawThingsLoRA.metadata(fromJSON: Data(json.utf8)))
+        XCTAssertEqual(meta.count, 2)
+        XCTAssertEqual(meta["sf_mara_lora_f16.ckpt"]?.triggerWord, "sfmara")
+        XCTAssertEqual(meta["sf_mara_lora_f16.ckpt"]?.name, "sf_mara")
+        XCTAssertNil(meta["am_jack_lora_f16.ckpt"]?.triggerWord)
+        XCTAssertNil(DrawThingsLoRA.metadata(fromJSON: Data([0, 1, 2, 3])))
+    }
+
+    func testMergingFillsTriggerWordsAndAddsMissing() {
+        let loras = [DrawThingsLoRA(filename: "sf_mara_lora_f16.ckpt"), DrawThingsLoRA(filename: "x.ckpt")]
+        let merged = DrawThingsLoRA.merging(loras, metadata: [
+            "sf_mara_lora_f16.ckpt": ("sf_mara", "sfmara"),
+            "doreen_v3_lora_f16.ckpt": ("doreen_v3", "amdoreen"),
+        ])
+        XCTAssertEqual(merged.map(\.filename), ["sf_mara_lora_f16.ckpt", "x.ckpt", "doreen_v3_lora_f16.ckpt"])
+        XCTAssertEqual(merged[0].triggerWord, "sfmara")
+        XCTAssertEqual(merged[0].name, "sf_mara")
+        XCTAssertNil(merged[1].triggerWord)
+        XCTAssertEqual(merged[2].triggerWord, "amdoreen")
+    }
+
+    // MARK: - Generator
+
+    func testGeneratorSavesThePreview() async throws {
+        let store = LoRAThumbnailStore(directory: dir)
+        let provider = PreviewProvider()
+        let generator = LoRAPreviewGenerator(store: store, makeClient: { provider })
+
+        generator.generate(loraFile: "sf_mara_lora_f16.ckpt", weight: 0.9, triggerWord: "sfmara",
+                           subject: "Maya", style: "comic style", base: baseConfig())
+        XCTAssertEqual(generator.generatingFile, "sf_mara_lora_f16.ckpt")
+        // A second request while one runs is ignored.
+        generator.generate(loraFile: "other.ckpt", weight: 1, triggerWord: nil, subject: nil,
+                           style: "", base: baseConfig())
+        await generator.waitForCompletion()
+
+        XCTAssertNil(generator.generatingFile)
+        XCTAssertTrue(store.hasThumbnail(for: "sf_mara_lora_f16.ckpt"))
+        XCTAssertFalse(store.hasThumbnail(for: "other.ckpt"))
+        XCTAssertEqual(provider.prompts, ["comic style, \(LoRAPreview.framing), sfmara"])
+        XCTAssertEqual(provider.configs.first?.loras.map(\.file), ["sf_mara_lora_f16.ckpt"])
+        XCTAssertNil(generator.errors["sf_mara_lora_f16.ckpt"])
+    }
+
+    func testGeneratorReportsFailures() async {
+        let store = LoRAThumbnailStore(directory: dir)
+        let provider = PreviewProvider()
+        provider.connected = false
+        let generator = LoRAPreviewGenerator(store: store, makeClient: { provider })
+
+        generator.generate(loraFile: "a.ckpt", weight: 1, triggerWord: nil, subject: nil, style: "",
+                           base: baseConfig())
+        await generator.waitForCompletion()
+        XCTAssertNotNil(generator.errors["a.ckpt"])
+        XCTAssertFalse(store.hasThumbnail(for: "a.ckpt"))
+        XCTAssertTrue(provider.prompts.isEmpty)
+
+        generator.generate(loraFile: "b.ckpt", weight: 1, triggerWord: nil, subject: nil, style: "",
+                           base: baseConfig(model: ""))
+        XCTAssertEqual(generator.errors["b.ckpt"], "Set a model first")
+        XCTAssertNil(generator.generatingFile)
+    }
+}

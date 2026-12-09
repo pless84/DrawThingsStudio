@@ -257,7 +257,10 @@ struct CharacterEditorView: View {
         if viewModel.isGeneratingReference {
             return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
         }
-        if character.project == nil && styleProject == nil { return "Choose a story style above first" }
+        // Character Studio passes the chosen story, or none when there are no stories.
+        if character.project == nil && styleProject == nil {
+            return "Create a story first: Generate uses a story's art style and model"
+        }
         return nil
     }
 
@@ -327,6 +330,19 @@ struct CharacterEditorView: View {
                             .frame(width: 36)
                     }
                 }
+            }
+
+            if let lora = character.loraFilename, !lora.isEmpty {
+                let project = character.project ?? styleProject
+                LoRAPreviewPanel(
+                    loraFile: lora,
+                    weight: character.loraWeight ?? 1.0,
+                    subject: character.promptFragment,
+                    style: project?.artStyle ?? "",
+                    base: project.map(LoRAPreview.baseConfig(project:)),
+                    unavailableReason: project == nil
+                        ? "Create a story first: the preview uses a story's art style and model" : nil
+                )
             }
 
             HStack(spacing: 20) {
@@ -579,6 +595,10 @@ struct AppearanceEditorSheet: View {
                             placeholder: "appearance_lora.safetensors",
                             accessibilityIdentifier: "appearanceEditor_lora"
                         )
+                        if let lora = appearance.loraFilenameOverride, !lora.isEmpty {
+                            LoRAPreviewPanel(loraFile: lora,
+                                             unavailableReason: "Make previews in the character editor or Generate Image")
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {

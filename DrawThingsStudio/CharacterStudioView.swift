@@ -39,8 +39,12 @@ struct CharacterStudioView: View {
         .onChange(of: selectedID) { _, id in
             viewModel.characterStudioCharacterID = id
             addedMessage = nil
+            backUp()
         }
-        .onDisappear { viewModel.characterStudioCharacterID = nil }
+        .onDisappear {
+            viewModel.characterStudioCharacterID = nil
+            backUp()
+        }
         .alert(
             "Delete Character?",
             isPresented: Binding(get: { characterToDelete != nil }, set: { if !$0 { characterToDelete = nil } }),
@@ -238,6 +242,11 @@ struct CharacterStudioView: View {
             .compactMap(\.project)
             .filter { seen.insert($0.id).inserted }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Edits don't change the character count the app-wide backup watches, so back up here.
+    private func backUp() {
+        SwiftDataBackupManager.shared.backupCharacterLibrary(libraryCharacters)
     }
 
     private func addCharacter() {

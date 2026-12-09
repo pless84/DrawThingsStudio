@@ -321,6 +321,8 @@ struct DrawThingsLoRA: Identifiable, Hashable {
     let id: String
     let name: String
     let filename: String
+    /// The word that activates the LoRA (Draw Things' "prefix"), when Draw Things reports it.
+    var triggerWord: String?
 
     init(filename: String) {
         self.id = filename
@@ -332,10 +334,47 @@ struct DrawThingsLoRA: Identifiable, Hashable {
             .replacingOccurrences(of: "_", with: " ")
     }
 
-    init(name: String, filename: String) {
+    init(name: String, filename: String, triggerWord: String? = nil) {
         self.id = filename
         self.name = name
         self.filename = filename
+        self.triggerWord = triggerWord
+    }
+
+    /// Display names and trigger words from Draw Things' LoRA metadata: a JSON array of
+    /// objects with "file", "name" and "prefix" (the format of its custom_lora.json).
+    /// Returns nil when `data` isn't that JSON.
+    static func metadata(fromJSON data: Data) -> [String: (name: String?, triggerWord: String?)]? {
+        guard let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        var result: [String: (name: String?, triggerWord: String?)] = [:]
+        for entry in array {
+            guard let file = entry["file"] as? String, !file.isEmpty else { continue }
+            func text(_ key: String) -> String? {
+                guard let value = (entry[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !value.isEmpty else { return nil }
+                return value
+            }
+            result[file] = (text("name"), text("prefix"))
+        }
+        return result
+    }
+
+    /// `loras` with names and trigger words filled in from `metadata`; LoRAs only in the
+    /// metadata are added.
+    static func merging(_ loras: [DrawThingsLoRA],
+                        metadata: [String: (name: String?, triggerWord: String?)]) -> [DrawThingsLoRA] {
+        var merged = loras.map { lora -> DrawThingsLoRA in
+            guard let meta = metadata[lora.filename] else { return lora }
+            return DrawThingsLoRA(name: meta.name ?? lora.name, filename: lora.filename,
+                                  triggerWord: meta.triggerWord ?? lora.triggerWord)
+        }
+        let known = Set(loras.map(\.filename))
+        for file in metadata.keys.sorted() where !known.contains(file) {
+            let meta = metadata[file]!
+            merged.append(DrawThingsLoRA(name: meta.name ?? DrawThingsLoRA(filename: file).name,
+                                         filename: file, triggerWord: meta.triggerWord))
+        }
+        return merged
     }
 }
 

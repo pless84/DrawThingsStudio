@@ -1057,7 +1057,8 @@ struct ImageGenerationView: View {
 
             LoRAConfigurationView(
                 availableLoRAs: assetManager.loras,
-                selectedLoRAs: $viewModel.config.loras
+                selectedLoRAs: $viewModel.config.loras,
+                previewBase: viewModel.config
             )
 
             // Refiner model
