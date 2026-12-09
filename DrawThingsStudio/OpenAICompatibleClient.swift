@@ -195,9 +195,15 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
     }
 
     /// The model to send. A chosen model is sent as is. For "automatic", LM Studio needs exactly one
-    /// loaded model: with one it is named, with several the request would be refused, so this throws.
+    /// loaded model: with one it is named; with none or several the request would be refused, so
+    /// this throws and asks for a choice. Without a readable list (`nil`) the server decides.
     static func chooseModel(requested: String, loaded: [String]?) throws -> String {
-        guard requested == automaticModel, let loaded, !loaded.isEmpty else { return requested }
+        guard requested == automaticModel, let loaded else { return requested }
+        guard !loaded.isEmpty else {
+            throw LLMError.invalidConfiguration(
+                "No model is loaded in LM Studio. Choose one in Settings → LLM Provider → Model; "
+                + "the app then loads it when needed.")
+        }
         guard loaded.count == 1 else {
             throw LLMError.invalidConfiguration(
                 "LM Studio has several models loaded (\(loaded.joined(separator: ", "))). "
@@ -206,9 +212,51 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         return loaded[0]
     }
 
+    /// The model to send; a chosen LM Studio model that isn't loaded is loaded first.
     func resolvedModel(_ requested: String) async throws -> String {
-        guard requested == Self.automaticModel else { return requested }
-        return try Self.chooseModel(requested: requested, loaded: await loadedModelIDs())
+        guard requested != Self.automaticModel else {
+            return try Self.chooseModel(requested: requested, loaded: await loadedModelIDs())
+        }
+        try await ensureLoaded(requested)
+        return requested
+    }
+
+    /// True when `model` or one of its instances (`model:2`, …) is loaded.
+    static func isLoaded(_ model: String, in loaded: [String]) -> Bool {
+        loaded.contains { $0 == model || $0.hasPrefix(model + ":") }
+    }
+
+    /// Loads `model` in LM Studio unless it already is. Does nothing for other servers or when
+    /// LM Studio's list can't be read (the request then goes out and the server decides).
+    func ensureLoaded(_ model: String) async throws {
+        guard providerType == .lmStudio,
+              let loaded = await loadedModelIDs(types: ["llm", "vlm", "embeddings"]),
+              !Self.isLoaded(model, in: loaded) else { return }
+        // One load per server and model at a time: a second request waits for the first load
+        // instead of loading another copy.
+        try await LMStudioModelLoads.shared.run(key: "\(host):\(port)|\(model)") { [self] in
+            try await loadModel(model)
+        }
+    }
+
+    /// `POST /api/v1/models/load`. A large model can take minutes to read from disk.
+    func loadModel(_ model: String) async throws {
+        guard let base = baseURL,
+              let url = URL(string: "/api/v1/models/load", relativeTo: base)?.absoluteURL else {
+            throw LLMError.invalidConfiguration("Invalid \(providerType.displayName) address (\(host):\(port))")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = LLMGenerationOptions.structuredOutput.timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        addAuthHeader(to: &request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        logger.info("Loading \(model) in LM Studio")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let detail = String(data: data, encoding: .utf8) ?? "status \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+            throw LLMError.requestFailed("LM Studio could not load \(model): \(detail)")
+        }
     }
 
     // MARK: - Generate Text
@@ -509,4 +557,20 @@ private struct LMStudioModelList: Decodable {
         let state: String?
     }
     let data: [Model]
+}
+
+/// Runs at most one job per key at a time; callers with the same key share the running job.
+actor LMStudioModelLoads {
+    static let shared = LMStudioModelLoads()
+    private var running: [String: Task<Void, Error>] = [:]
+
+    func run(key: String, _ job: @escaping () async throws -> Void) async throws {
+        if let existing = running[key] {
+            return try await existing.value
+        }
+        let task = Task { try await job() }
+        running[key] = task
+        defer { running[key] = nil }
+        try await task.value
+    }
 }
