@@ -49,6 +49,10 @@ final class AppSettings: ObservableObject {
     @Published var lmStudioPort: Int {
         didSet { store.set(lmStudioPort, forKey: "lmstudio.port") }
     }
+    /// Model to use; empty means automatic (the one model LM Studio has loaded).
+    @Published var lmStudioModel: String {
+        didSet { store.set(lmStudioModel, forKey: "lmstudio.model") }
+    }
 
     // Jan Settings
     @Published var janHost: String {
@@ -56,6 +60,10 @@ final class AppSettings: ObservableObject {
     }
     @Published var janPort: Int {
         didSet { store.set(janPort, forKey: "jan.port") }
+    }
+    /// Model to use; empty means the server's default.
+    @Published var janModel: String {
+        didSet { store.set(janModel, forKey: "jan.model") }
     }
     @Published var janAPIKey: String {
         didSet {
@@ -172,10 +180,12 @@ final class AppSettings: ObservableObject {
         // LM Studio
         self.lmStudioHost = store.string(forKey: "lmstudio.host") ?? "localhost"
         self.lmStudioPort = store.integer(forKey: "lmstudio.port") != 0 ? store.integer(forKey: "lmstudio.port") : 1234
+        self.lmStudioModel = store.string(forKey: "lmstudio.model") ?? ""
 
         // Jan
         self.janHost = store.string(forKey: "jan.host") ?? "localhost"
         self.janPort = store.integer(forKey: "jan.port") != 0 ? store.integer(forKey: "jan.port") : 1337
+        self.janModel = store.string(forKey: "jan.model") ?? ""
         // Skip keychain reads during UI tests to prevent authorization dialogs from blocking test startup
         let isUITesting = ProcessInfo.processInfo.environment["UI_TESTING"] == "1"
         self.janAPIKey = isUITesting ? "" : (keychain.string(for: SecretAccount.janAPIKey) ?? "")
@@ -264,13 +274,15 @@ final class AppSettings: ObservableObject {
             return OpenAICompatibleClient(
                 providerType: .lmStudio,
                 host: lmStudioHost,
-                port: lmStudioPort
+                port: lmStudioPort,
+                defaultModel: lmStudioModel.isEmpty ? OpenAICompatibleClient.automaticModel : lmStudioModel
             )
         case .jan:
             return OpenAICompatibleClient(
                 providerType: .jan,
                 host: janHost,
                 port: janPort,
+                defaultModel: janModel.isEmpty ? OpenAICompatibleClient.automaticModel : janModel,
                 apiKey: janAPIKey.isEmpty ? nil : janAPIKey
             )
         }
@@ -321,9 +333,11 @@ final class AppSettings: ObservableObject {
 
         lmStudioHost = "localhost"
         lmStudioPort = 1234
+        lmStudioModel = ""
 
         janHost = "localhost"
         janPort = 1337
+        janModel = ""
         janAPIKey = ""
 
         defaultWidth = 1024
@@ -430,6 +444,13 @@ struct SettingsView: View {
                     neuSettingsSection("LM Studio Settings", icon: "desktopcomputer") {
                         neuSettingsRow("Host") { TextField("", text: $settings.lmStudioHost).textFieldStyle(NeumorphicTextFieldStyle()) }
                         neuSettingsRow("Port") { TextField("", value: $settings.lmStudioPort, format: .number).textFieldStyle(NeumorphicTextFieldStyle()).frame(width: 100) }
+                        neuSettingsRow("Model") {
+                            LLMModelPicker(selection: $settings.lmStudioModel,
+                                           automaticLabel: "Automatic (the loaded model)",
+                                           identifier: "settings_lmStudioModel",
+                                           serverAddress: "\(settings.lmStudioHost):\(settings.lmStudioPort)",
+                                           loadModels: loadProviderModels)
+                        }
                         Text("OpenAI-compatible API on port 1234 by default.")
                             .font(.caption).foregroundColor(.neuTextSecondary)
                     }
@@ -439,6 +460,13 @@ struct SettingsView: View {
                     neuSettingsSection("Jan Settings", icon: "bubble.left.and.bubble.right") {
                         neuSettingsRow("Host") { TextField("", text: $settings.janHost).textFieldStyle(NeumorphicTextFieldStyle()) }
                         neuSettingsRow("Port") { TextField("", value: $settings.janPort, format: .number).textFieldStyle(NeumorphicTextFieldStyle()).frame(width: 100) }
+                        neuSettingsRow("Model") {
+                            LLMModelPicker(selection: $settings.janModel,
+                                           automaticLabel: "Server default",
+                                           identifier: "settings_janModel",
+                                           serverAddress: "\(settings.janHost):\(settings.janPort)",
+                                           loadModels: loadProviderModels)
+                        }
                         neuSettingsRow("API Key") {
                             HStack {
                                 if showAPIKey {
@@ -709,6 +737,14 @@ struct SettingsView: View {
         }
     }
 
+    /// Models the selected server offers, for the Model picker.
+    private func loadProviderModels() async throws -> LLMModelChoices {
+        let client = settings.createLLMClient()
+        let names = try await client.listModels().map(\.name)
+        let loaded = await (client as? OpenAICompatibleClient)?.loadedModelIDs() ?? []
+        return LLMModelChoices(available: names, loaded: loaded)
+    }
+
     private func cancelConnection() {
         connectionTask?.cancel()
         connectionTask = nil
@@ -841,5 +877,88 @@ private struct HostHistoryPopover: View {
                 .padding(.vertical, 8)
         }
         .frame(minWidth: 220)
+    }
+}
+
+// MARK: - LLM Model Picker
+
+/// What a server offers: language models first (loaded ones first), embedding models left out.
+struct LLMModelChoices: Equatable {
+    let models: [String]
+    let loaded: Set<String>
+
+    init(available: [String], loaded: [String]) {
+        let loadedSet = Set(loaded)
+        let usable = available.filter { !$0.localizedCaseInsensitiveContains("embed") }
+        let ordered = usable.filter { loadedSet.contains($0) } + usable.filter { !loadedSet.contains($0) }
+        // A loaded model the list doesn't name (rare) still belongs in the picker.
+        self.models = loaded.filter { !usable.contains($0) } + ordered
+        self.loaded = loadedSet
+    }
+
+    /// Picker entries for `selection`: a saved model the server no longer lists stays selectable.
+    func entries(keeping selection: String) -> [String] {
+        selection.isEmpty || models.contains(selection) ? models : [selection] + models
+    }
+}
+
+/// Model menu for an OpenAI-compatible server: "automatic" (empty selection) or one named model.
+struct LLMModelPicker: View {
+    @Binding var selection: String
+    let automaticLabel: String
+    let identifier: String
+    /// host:port; the list reloads when it changes.
+    let serverAddress: String
+    let loadModels: () async throws -> LLMModelChoices
+
+    @State private var choices = LLMModelChoices(available: [], loaded: [])
+    @State private var loading = false
+    @State private var loadError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Picker("", selection: $selection) {
+                    Text(automaticLabel).tag("")
+                    ForEach(choices.entries(keeping: selection), id: \.self) { name in
+                        Text(choices.loaded.contains(name) ? "\(name) (loaded)" : name).tag(name)
+                    }
+                }
+                .labelsHidden()
+                .accessibilityIdentifier(identifier)
+                Button {
+                    Task { await refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise").foregroundColor(.neuTextSecondary)
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .disabled(loading)
+                .help("Reload the server's model list")
+            }
+            if let loadError {
+                Text(loadError).font(.caption).foregroundColor(.red)
+            }
+        }
+        .task(id: serverAddress) {
+            // Typing a host fires one change per key: wait until it settles.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            await refresh()
+        }
+    }
+
+    private func refresh() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let loaded = try await loadModels()
+            guard !Task.isCancelled else { return }  // the address changed meanwhile
+            choices = loaded
+            loadError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            choices = LLMModelChoices(available: [], loaded: [])
+            loadError = "Couldn't list models: \(error.localizedDescription)"
+        }
     }
 }

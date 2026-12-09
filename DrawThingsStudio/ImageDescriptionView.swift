@@ -43,7 +43,6 @@ struct ImageDescriptionView: View {
     @State private var showAgentEditor = false
     @State private var sendImageAsSource = false
     // Cache client for the sheet lifetime — vision payloads are large; avoid reconnecting per tap
-    @State private var llmClient: (any LLMProvider)?
 
     private var bothDestinationsAvailable: Bool {
         onSendToGeneratePrompt != nil && onSendToWorkflowPrompt != nil
@@ -259,15 +258,23 @@ struct ImageDescriptionView: View {
         errorMessage = nil
         result = ""
 
-        if llmClient == nil { llmClient = AppSettings.shared.createLLMClient() }
-        let client = llmClient!
-        let model = agent.preferredVisionModel.isEmpty ? client.defaultModel : agent.preferredVisionModel
+        // A fresh client each time, so a model or provider changed in Settings applies at once.
+        let client = AppSettings.shared.createLLMClient()
+        let preferredModel = agent.preferredVisionModel
         let systemPrompt = agent.systemPrompt
         let userMessage = agent.userMessage
 
         Task { @MainActor in
             defer { isDescribing = false }
             do {
+                let model: String
+                if !preferredModel.isEmpty {
+                    model = preferredModel
+                } else if let openAI = client as? OpenAICompatibleClient {
+                    model = await openAI.defaultVisionModel()
+                } else {
+                    model = client.defaultModel
+                }
                 result = try await client.describeImage(
                     imageData,
                     systemPrompt: systemPrompt,
