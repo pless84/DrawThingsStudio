@@ -332,6 +332,19 @@ struct CharacterEditorView: View {
                 }
             }
 
+            if let lora = character.loraFilename, !lora.isEmpty {
+                let project = character.project ?? styleProject
+                LoRAPreviewPanel(
+                    loraFile: lora,
+                    weight: character.loraWeight ?? 1.0,
+                    subject: character.promptFragment,
+                    style: project?.artStyle ?? "",
+                    base: project.map(LoRAPreview.baseConfig(project:)),
+                    unavailableReason: project == nil
+                        ? "Create a story first: the preview uses a story's art style and model" : nil
+                )
+            }
+
             HStack(spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Moodboard Weight")
@@ -582,6 +595,10 @@ struct AppearanceEditorSheet: View {
                             placeholder: "appearance_lora.safetensors",
                             accessibilityIdentifier: "appearanceEditor_lora"
                         )
+                        if let lora = appearance.loraFilenameOverride, !lora.isEmpty {
+                            LoRAPreviewPanel(loraFile: lora,
+                                             unavailableReason: "Make previews in the character editor or Generate Image")
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {

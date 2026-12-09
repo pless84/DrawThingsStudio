@@ -146,9 +146,21 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
             return lower.contains("lora") && loraExtensions.contains(where: { lower.hasSuffix($0) })
         }
 
+        // Names and trigger words, when the override data is Draw Things' LoRA JSON.
+        let metadata = echoReply.hasOverride ? DrawThingsLoRA.metadata(fromJSON: echoReply.override.loras) : nil
+        if let metadata {
+            let triggers = metadata.values.filter { $0.triggerWord != nil }.count
+            logger.info("LoRA metadata: \(metadata.count) LoRAs, \(triggers) with trigger words")
+        }
+
         if !filesLoRAs.isEmpty {
             logger.info("Found \(filesLoRAs.count) LoRAs from files array")
-            return filesLoRAs.map { DrawThingsLoRA(filename: $0) }
+            let loras = filesLoRAs.map { DrawThingsLoRA(filename: $0) }
+            return metadata.map { DrawThingsLoRA.merging(loras, metadata: $0) } ?? loras
+        }
+
+        if let metadata, !metadata.isEmpty {
+            return DrawThingsLoRA.merging([], metadata: metadata)
         }
 
         // Strategy 2: Parse binary override data (offloaded to background — scanning large Data on main actor is slow)

@@ -14,6 +14,8 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
     let itemLabel: (Item) -> String
     @Binding var selection: String
     var placeholder: String = "Search..."
+    /// Optional view before each row's label (e.g. a LoRA thumbnail).
+    var itemLeading: ((Item) -> AnyView)? = nil
 
     @State private var searchText = ""
     @State private var isExpanded = false
@@ -129,6 +131,9 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
                                         }
                                     } label: {
                                         HStack {
+                                            if let itemLeading {
+                                                itemLeading(item)
+                                            }
                                             Text(label)
                                                 .font(.caption)
                                                 .lineLimit(1)
@@ -243,6 +248,9 @@ struct LoRAConfigRow: View {
 struct LoRAConfigurationView: View {
     let availableLoRAs: [DrawThingsLoRA]
     @Binding var selectedLoRAs: [DrawThingsGenerationConfig.LoRAConfig]
+    /// Settings a LoRA preview is rendered with (model, sampler, ...); nil = no "Make preview".
+    var previewBase: DrawThingsGenerationConfig? = nil
+    @ObservedObject private var previewGenerator = LoRAPreviewGenerator.shared
 
     @State private var showAddLoRA = false
     @State private var searchText = ""
@@ -300,6 +308,7 @@ struct LoRAConfigurationView: View {
                 ForEach(Array(selectedLoRAs.enumerated()), id: \.offset) { index, config in
                     LoRAConfigRowSimple(
                         name: displayName(for: config),
+                        file: config.file,
                         weight: Binding(
                             get: { selectedLoRAs[index].weight },
                             set: { selectedLoRAs[index].weight = $0 }
@@ -312,6 +321,35 @@ struct LoRAConfigurationView: View {
                             selectedLoRAs.remove(at: index)
                         }
                     )
+                    .contextMenu {
+                        if let previewBase {
+                            Button(LoRAThumbnailStore.shared.hasThumbnail(for: config.file)
+                                   ? "Remake Preview" : "Make Preview") {
+                                previewGenerator.generate(
+                                    loraFile: config.file, weight: config.weight,
+                                    triggerWord: availableLoRAs.first { $0.filename == config.file }?.triggerWord,
+                                    subject: nil, style: "", base: previewBase)
+                            }
+                            .disabled(previewGenerator.isGenerating)
+                        }
+                    }
+                }
+                if let file = previewGenerator.generatingFile,
+                   selectedLoRAs.contains(where: { $0.file == file }) {
+                    HStack(spacing: 6) {
+                        Text("Preview of \(displayName(for: .init(file: file)))")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        ProgressView(value: previewGenerator.progress)
+                        Button("Cancel") { previewGenerator.cancel() }
+                            .font(.caption2)
+                            .buttonStyle(.plain)
+                    }
+                }
+                ForEach(selectedLoRAs.map(\.file).filter { previewGenerator.errors[$0] != nil }, id: \.self) { file in
+                    Text("Preview failed: \(previewGenerator.errors[file] ?? "")")
+                        .font(.caption2)
+                        .foregroundColor(.red)
                 }
             }
 
@@ -389,12 +427,15 @@ struct LoRAConfigurationView: View {
                                             showAddLoRA = false
                                             searchText = ""
                                         } label: {
-                                            Text(lora.name)
-                                                .font(.caption)
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .contentShape(Rectangle())
+                                            HStack(spacing: 8) {
+                                                LoRAThumbnailView(loraFile: lora.filename, size: 28)
+                                                Text(lora.name)
+                                                    .font(.caption)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 4)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
                                         .accessibilityLabel("Add \(lora.name)")
@@ -441,12 +482,15 @@ struct LoRAConfigurationView: View {
 /// Simplified LoRA row that doesn't require a DrawThingsLoRA object
 private struct LoRAConfigRowSimple: View {
     let name: String
+    let file: String
     @Binding var weight: Double
     @Binding var mode: String
     let onRemove: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
+            LoRAThumbnailView(loraFile: file, size: 32)
+
             // LoRA name
             Text(name)
                 .font(.caption)

@@ -42,7 +42,8 @@ struct CharacterLoRAPicker: View {
                         items: assetManager.loras,
                         itemLabel: { $0.filename },
                         selection: text,
-                        placeholder: "Search LoRAs..."
+                        placeholder: "Search LoRAs...",
+                        itemLeading: { AnyView(LoRAThumbnailView(loraFile: $0.filename, size: 28)) }
                     )
                     .accessibilityIdentifier(accessibilityIdentifier)
                 }
