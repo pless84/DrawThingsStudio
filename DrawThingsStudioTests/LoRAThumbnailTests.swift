@@ -6,6 +6,11 @@ private final class PreviewProvider: DrawThingsProvider {
     var transport: DrawThingsTransport { .http }
     var connected = true
     var failure: Error?
+    var failFor: Set<String> = []
+    var gated = false
+    private var gates: [CheckedContinuation<Void, Never>] = []
+    var waiting: Int { gates.count }
+    func release() { if !gates.isEmpty { gates.removeFirst().resume() } }
     var prompts: [String] = []
     var configs: [DrawThingsGenerationConfig] = []
 
@@ -15,7 +20,9 @@ private final class PreviewProvider: DrawThingsProvider {
                        onProgress: ((GenerationProgress) -> Void)?) async throws -> [NSImage] {
         prompts.append(prompt)
         configs.append(config)
+        if gated { await withCheckedContinuation { gates.append($0) } }
         if let failure { throw failure }
+        if let file = config.loras.first?.file, failFor.contains(file) { throw DrawThingsError.invalidResponse }
         return [makeImage(width: 832, height: 1216)]
     }
     func fetchModels() async throws -> [DrawThingsModel] { [] }
@@ -225,5 +232,87 @@ final class LoRAThumbnailTests: XCTestCase {
                            base: baseConfig(model: ""))
         XCTAssertEqual(generator.errors["b.ckpt"], "Set a model first")
         XCTAssertNil(generator.generatingFile)
+    }
+
+    // MARK: - Missing previews
+
+    private let loras = [
+        DrawThingsLoRA(name: "sf_mara", filename: "sf_mara_lora_f16.ckpt", triggerWord: "sfmara"),
+        DrawThingsLoRA(name: "am_jack", filename: "am_jack_lora_f16.ckpt"),
+        DrawThingsLoRA(name: "sf_jun", filename: "sf_jun_lora_f16.ckpt", triggerWord: "sfjun"),
+    ]
+
+    func testMissingSkipsLoRAsWithPreviews() throws {
+        let store = LoRAThumbnailStore(directory: dir)
+        try store.save(makeImage(width: 10, height: 15), for: "am_jack_lora_f16.ckpt")
+        let generator = LoRAPreviewGenerator(store: store, makeClient: { PreviewProvider() })
+        XCTAssertEqual(generator.missing(in: loras).map(\.filename), ["sf_mara_lora_f16.ckpt", "sf_jun_lora_f16.ckpt"])
+    }
+
+    func testGenerateMissingRendersEachInTurnAndGoesOnAfterAFailure() async throws {
+        let store = LoRAThumbnailStore(directory: dir)
+        try store.save(makeImage(width: 10, height: 15), for: "am_jack_lora_f16.ckpt")
+        let provider = PreviewProvider()
+        provider.failFor = ["sf_mara_lora_f16.ckpt"]
+        let generator = LoRAPreviewGenerator(store: store, makeClient: { provider })
+        var base = baseConfig()
+        base.loras = []
+
+        generator.generateMissing(loras, style: "comic style", base: base)
+        XCTAssertEqual(generator.batchRemaining, 2)
+        await generator.waitForCompletion()
+
+        XCTAssertEqual(provider.prompts, ["comic style, \(LoRAPreview.framing), sfmara",
+                                          "comic style, \(LoRAPreview.framing), sfjun"])
+        XCTAssertEqual(provider.configs.map { $0.loras.map(\.file) },
+                       [["sf_mara_lora_f16.ckpt"], ["sf_jun_lora_f16.ckpt"]])
+        XCTAssertEqual(provider.configs.map { $0.loras.first?.weight }, [1, 1])
+        XCTAssertNotNil(generator.errors["sf_mara_lora_f16.ckpt"])
+        XCTAssertFalse(store.hasThumbnail(for: "sf_mara_lora_f16.ckpt"))
+        XCTAssertTrue(store.hasThumbnail(for: "sf_jun_lora_f16.ckpt"))
+        XCTAssertEqual(generator.batchRemaining, 0)
+        XCTAssertNil(generator.generatingFile)
+    }
+
+    func testGenerateMissingStopsWhenDrawThingsIsUnreachable() async {
+        let provider = PreviewProvider()
+        provider.connected = false
+        let generator = LoRAPreviewGenerator(store: LoRAThumbnailStore(directory: dir), makeClient: { provider })
+        generator.generateMissing(loras, style: "", base: baseConfig())
+        await generator.waitForCompletion()
+        XCTAssertTrue(provider.prompts.isEmpty)
+        XCTAssertNotNil(generator.errors["sf_mara_lora_f16.ckpt"])
+        XCTAssertEqual(generator.batchRemaining, 0)
+    }
+
+    func testGenerateMissingNeedsAModel() {
+        let provider = PreviewProvider()
+        let generator = LoRAPreviewGenerator(store: LoRAThumbnailStore(directory: dir), makeClient: { provider })
+        generator.generateMissing(loras, style: "", base: baseConfig(model: ""))
+        XCTAssertEqual(generator.errors["sf_jun_lora_f16.ckpt"], "Set a model first")
+        XCTAssertEqual(generator.batchRemaining, 0)
+        XCTAssertNil(generator.generatingFile)
+    }
+
+    func testCancelledRunDoesNotClearTheNextOne() async {
+        let store = LoRAThumbnailStore(directory: dir)
+        let provider = PreviewProvider()
+        provider.gated = true
+        let generator = LoRAPreviewGenerator(store: store, makeClient: { provider })
+
+        generator.generateMissing(loras, style: "", base: baseConfig())
+        generator.cancel()
+        XCTAssertEqual(generator.batchRemaining, 0)
+        generator.generate(loraFile: "am_jack_lora_f16.ckpt", weight: 1, triggerWord: nil, subject: nil,
+                           style: "", base: baseConfig())
+        // The new run waits in Draw Things while the cancelled run winds down; it must still show.
+        for _ in 0..<200 where provider.waiting == 0 { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(provider.waiting, 1)
+        XCTAssertEqual(generator.generatingFile, "am_jack_lora_f16.ckpt")
+        provider.release()
+        await generator.waitForCompletion()
+        XCTAssertTrue(store.hasThumbnail(for: "am_jack_lora_f16.ckpt"))
+        XCTAssertFalse(store.hasThumbnail(for: "sf_mara_lora_f16.ckpt"))
     }
 }
