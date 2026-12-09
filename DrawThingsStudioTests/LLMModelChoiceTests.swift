@@ -26,7 +26,23 @@ final class LLMModelChoiceTests: XCTestCase {
 
     func testAutomaticWithNoLoadedListLeavesItToTheServer() throws {
         XCTAssertEqual(try OpenAICompatibleClient.chooseModel(requested: "default", loaded: nil), "default")
-        XCTAssertEqual(try OpenAICompatibleClient.chooseModel(requested: "default", loaded: []), "default")
+    }
+
+    func testAutomaticWithNothingLoadedAsksForAChoice() {
+        XCTAssertThrowsError(try OpenAICompatibleClient.chooseModel(requested: "default", loaded: [])) { error in
+            XCTAssertTrue(error.localizedDescription.contains("No model is loaded"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("Settings"), error.localizedDescription)
+        }
+    }
+
+    func testAnInstanceCountsAsLoaded() {
+        XCTAssertTrue(OpenAICompatibleClient.isLoaded("cydonia", in: ["cydonia:2"]))
+        XCTAssertTrue(OpenAICompatibleClient.isLoaded("cydonia", in: ["cydonia"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("cydonia", in: ["cydonia-24b"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("cydonia", in: []))
+        XCTAssertTrue(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:12"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:abliterated"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:"]))
     }
 
     func testAChosenModelIsSentEvenWhenSeveralAreLoaded() throws {

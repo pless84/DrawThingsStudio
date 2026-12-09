@@ -195,9 +195,15 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
     }
 
     /// The model to send. A chosen model is sent as is. For "automatic", LM Studio needs exactly one
-    /// loaded model: with one it is named, with several the request would be refused, so this throws.
+    /// loaded model: with one it is named; with none or several the request would be refused, so
+    /// this throws and asks for a choice. Without a readable list (`nil`) the server decides.
     static func chooseModel(requested: String, loaded: [String]?) throws -> String {
-        guard requested == automaticModel, let loaded, !loaded.isEmpty else { return requested }
+        guard requested == automaticModel, let loaded else { return requested }
+        guard !loaded.isEmpty else {
+            throw LLMError.invalidConfiguration(
+                "No model is loaded in LM Studio. Choose one in Settings → LLM Provider → Model; "
+                + "the app then loads it when needed.")
+        }
         guard loaded.count == 1 else {
             throw LLMError.invalidConfiguration(
                 "LM Studio has several models loaded (\(loaded.joined(separator: ", "))). "
@@ -206,9 +212,79 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         return loaded[0]
     }
 
+    /// The model to send; a chosen LM Studio model that isn't loaded is loaded first.
     func resolvedModel(_ requested: String) async throws -> String {
-        guard requested == Self.automaticModel else { return requested }
-        return try Self.chooseModel(requested: requested, loaded: await loadedModelIDs())
+        guard requested != Self.automaticModel else {
+            return try Self.chooseModel(requested: requested, loaded: await loadedModelIDs())
+        }
+        try await ensureLoaded(requested)
+        return requested
+    }
+
+    /// True when `model` or one of its instances (`model:2`, …) is loaded.
+    /// LM Studio names extra copies of a model `model:2`, `model:3`, …
+    static func isLoaded(_ model: String, in loaded: [String]) -> Bool {
+        loaded.contains { id in
+            guard id != model else { return true }
+            guard id.hasPrefix(model + ":") else { return false }
+            let suffix = id.dropFirst(model.count + 1)
+            return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
+        }
+    }
+
+    /// With just-in-time loading on, LM Studio's `/v1/models` lists every downloaded model; with it
+    /// off, only loaded ones. So a model that is listed there but not loaded means JIT is on.
+    static func serverLoadsOnDemand(_ model: String, listed: [String]) -> Bool {
+        listed.contains(model)
+    }
+
+    /// The ids `/v1/models` lists; nil when unreadable. (Unlike `listModels`, changes nothing.)
+    func listedModelIDs() async -> [String]? {
+        guard let url = try? validatedBaseURL().appendingPathComponent("models") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        addAuthHeader(to: &request)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode(OpenAIModelsResponse.self, from: data) else { return nil }
+        return list.data.map(\.id)
+    }
+
+    /// Makes sure LM Studio will run `model`. If it isn't loaded and LM Studio loads models on
+    /// demand (JIT), the request itself loads it: LM Studio then unloads it when idle and swaps out
+    /// the model it loaded before. Only with JIT off is it loaded here. Does nothing for other
+    /// servers or when LM Studio's lists can't be read (the request goes out and the server decides).
+    func ensureLoaded(_ model: String) async throws {
+        guard providerType == .lmStudio,
+              let loaded = await loadedModelIDs(types: ["llm", "vlm", "embeddings"]),
+              !Self.isLoaded(model, in: loaded),
+              let listed = await listedModelIDs(),
+              !Self.serverLoadsOnDemand(model, listed: listed) else { return }
+        // One load per server and model at a time: a second request waits for the first load
+        // instead of loading another copy.
+        try await LMStudioModelLoads.shared.run(key: "\(host):\(port)|\(model)") { [self] in
+            try await loadModel(model)
+        }
+    }
+
+    /// `POST /api/v1/models/load`. A large model can take minutes to read from disk.
+    func loadModel(_ model: String) async throws {
+        guard let base = baseURL,
+              let url = URL(string: "/api/v1/models/load", relativeTo: base)?.absoluteURL else {
+            throw LLMError.invalidConfiguration("Invalid \(providerType.displayName) address (\(host):\(port))")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = LLMGenerationOptions.structuredOutput.timeout
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        addAuthHeader(to: &request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["model": model])
+        logger.info("Loading \(model) in LM Studio")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            let detail = String(data: data, encoding: .utf8) ?? "status \((response as? HTTPURLResponse)?.statusCode ?? 0)"
+            throw LLMError.requestFailed("LM Studio could not load \(model): \(detail)")
+        }
     }
 
     // MARK: - Generate Text
@@ -509,4 +585,82 @@ private struct LMStudioModelList: Decodable {
         let state: String?
     }
     let data: [Model]
+}
+
+/// Runs at most one job per key at a time; callers with the same key share the running job.
+/// A caller that is cancelled stops waiting at once; the job itself runs to the end (LM Studio
+/// finishes a load anyway), and later callers still share it.
+actor LMStudioModelLoads {
+    static let shared = LMStudioModelLoads()
+    private var running: [String: Task<Void, Error>] = [:]
+
+    func run(key: String, _ job: @escaping () async throws -> Void) async throws {
+        let task: Task<Void, Error>
+        if let existing = running[key] {
+            task = existing
+        } else {
+            task = Task { try await job() }
+            running[key] = task
+            Task { [weak self] in
+                _ = try? await task.value
+                await self?.finished(key, task)
+            }
+        }
+        try await Self.wait(for: task)
+    }
+
+    private func finished(_ key: String, _ task: Task<Void, Error>) {
+        if running[key] == task { running[key] = nil }
+    }
+
+    /// Waits for `task` but returns (throwing `CancellationError`) as soon as the caller is cancelled.
+    private static func wait(for task: Task<Void, Error>) async throws {
+        let gate = ResumeOnce()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                gate.install(continuation)
+                Task {
+                    do { try await task.value; gate.resume(.success(())) }
+                    catch { gate.resume(.failure(error)) }
+                }
+            }
+        } onCancel: {
+            gate.resume(.failure(CancellationError()))
+        }
+    }
+}
+
+/// Resumes a continuation exactly once, whichever comes first: the result or a cancellation
+/// (which may arrive before the continuation is installed).
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var early: Result<Void, Error>?
+    private var done = false
+
+    func install(_ continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if let early {
+            done = true
+            lock.unlock()
+            continuation.resume(with: early)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(_ result: Result<Void, Error>) {
+        lock.lock()
+        guard !done else { lock.unlock(); return }
+        guard let continuation else {
+            if early == nil { early = result }
+            lock.unlock()
+            return
+        }
+        done = true
+        self.continuation = nil
+        lock.unlock()
+        continuation.resume(with: result)
+    }
 }
