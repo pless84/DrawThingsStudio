@@ -42,6 +42,9 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         return baseURL
     }
 
+    /// Model name that leaves the choice to the server (LM Studio: the one loaded model).
+    static let automaticModel = "default"
+
     /// Internal (not private) so unit tests can check its limits.
     let session: URLSession
 
@@ -160,6 +163,39 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         return models
     }
 
+    // MARK: - Model Choice
+
+    /// The language models LM Studio has loaded (`/api/v0/models`, state "loaded"); nil for other
+    /// servers or when the list can't be read.
+    func loadedModelIDs() async -> [String]? {
+        guard providerType == .lmStudio, let base = baseURL,
+              let url = URL(string: "/api/v0/models", relativeTo: base)?.absoluteURL else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        addAuthHeader(to: &request)
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode(LMStudioModelList.self, from: data) else { return nil }
+        return list.data.filter { $0.state == "loaded" && ($0.type == "llm" || $0.type == "vlm") }.map(\.id)
+    }
+
+    /// The model to send. A chosen model is sent as is. For "automatic", LM Studio needs exactly one
+    /// loaded model: with one it is named, with several the request would be refused, so this throws.
+    static func chooseModel(requested: String, loaded: [String]?) throws -> String {
+        guard requested == automaticModel, let loaded, !loaded.isEmpty else { return requested }
+        guard loaded.count == 1 else {
+            throw LLMError.invalidConfiguration(
+                "LM Studio has several models loaded (\(loaded.joined(separator: ", "))). "
+                + "Choose one in Settings → LLM Provider → Model, or unload the others.")
+        }
+        return loaded[0]
+    }
+
+    func resolvedModel(_ requested: String) async throws -> String {
+        guard requested == Self.automaticModel else { return requested }
+        return try Self.chooseModel(requested: requested, loaded: await loadedModelIDs())
+    }
+
     // MARK: - Generate Text
 
     /// The `chat/completions` request; waits `options.timeout` for the reply
@@ -209,7 +245,7 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         model: String,
         options: LLMGenerationOptions = .default
     ) async throws -> String {
-        let request = try chatCompletionRequest(prompt: prompt, model: model, options: options)
+        let request = try chatCompletionRequest(prompt: prompt, model: try await resolvedModel(model), options: options)
 
         logger.debug("Generating text with model: \(model)")
 
@@ -250,7 +286,8 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         options: LLMGenerationOptions = .default,
         onToken: @escaping (String) -> Void
     ) async throws -> String {
-        let request = try chatCompletionRequest(prompt: prompt, model: model, options: options, stream: true)
+        let request = try chatCompletionRequest(prompt: prompt, model: try await resolvedModel(model),
+                                                options: options, stream: true)
 
         logger.debug("Starting streaming generation with model: \(model)")
 
@@ -309,7 +346,7 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         let dataURL = "data:image/jpeg;base64,\(base64Image)"
 
         let body: [String: Any] = [
-            "model": model,
+            "model": try await resolvedModel(model),
             "messages": [
                 ["role": "system", "content": systemPrompt],
                 [
@@ -349,7 +386,8 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         model: String? = nil,
         options: LLMGenerationOptions = .default
     ) async throws -> String {
-        let request = try chatCompletionRequest(messages: messages, model: model ?? defaultModel, options: options)
+        let request = try chatCompletionRequest(messages: messages, model: try await resolvedModel(model ?? defaultModel),
+                                                options: options)
 
         let (data, response) = try await session.data(for: request)
 
@@ -446,4 +484,14 @@ private struct OpenAIStreamChoice: Codable {
 private struct OpenAIDelta: Codable {
     let role: String?
     let content: String?
+}
+
+/// LM Studio's own model list, which says which models are loaded.
+private struct LMStudioModelList: Decodable {
+    struct Model: Decodable {
+        let id: String
+        let type: String?
+        let state: String?
+    }
+    let data: [Model]
 }
