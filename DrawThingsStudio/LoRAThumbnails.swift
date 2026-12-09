@@ -175,6 +175,8 @@ final class LoRAPreviewGenerator: ObservableObject {
     private let store: LoRAThumbnailStore
     private let makeClient: @MainActor () -> any DrawThingsProvider
     private var task: Task<Void, Never>?
+    /// Bumped per run, so a cancelled run's cleanup can't clear a newer one.
+    private var run = 0
 
     init(store: LoRAThumbnailStore? = nil,
          makeClient: (@MainActor () -> any DrawThingsProvider)? = nil) {
@@ -183,6 +185,8 @@ final class LoRAPreviewGenerator: ObservableObject {
     }
 
     var isGenerating: Bool { generatingFile != nil }
+    /// Previews left in a "Make missing previews" run, the one being rendered included; 0 when none runs.
+    @Published private(set) var batchRemaining = 0
 
     func generate(loraFile: String, weight: Double, triggerWord: String?, subject: String?,
                   style: String, base: DrawThingsGenerationConfig) {
@@ -191,13 +195,11 @@ final class LoRAPreviewGenerator: ObservableObject {
             errors[loraFile] = "Set a model first"
             return
         }
-        let displayName = DrawThingsLoRA(filename: loraFile).name
-        let prompt = LoRAPreview.prompt(style: style, triggerWord: triggerWord, subject: subject,
-                                        displayName: displayName)
-        let config = LoRAPreview.config(loraFile: loraFile, weight: weight, base: base)
         errors[loraFile] = nil
         generatingFile = loraFile
         progress = 0
+        run += 1
+        let run = run
         task = Task { [weak self] in
             guard let self else { return }
             do {
@@ -205,20 +207,85 @@ final class LoRAPreviewGenerator: ObservableObject {
                 guard await client.checkConnection() else {
                     throw DrawThingsError.connectionFailed("Draw Things is not reachable")
                 }
-                let images = try await client.generateImage(prompt: prompt, config: config) { [weak self] p in
-                    Task { @MainActor in self?.progress = p.fraction }
-                }
-                try Task.checkCancellation()
-                guard let image = images.first else { throw DrawThingsError.invalidResponse }
-                try self.store.save(image, for: loraFile)
+                try await self.render(loraFile: loraFile, weight: weight, triggerWord: triggerWord,
+                                      subject: subject, style: style, base: base, client: client)
             } catch is CancellationError {
             } catch {
                 self.errors[loraFile] = error.localizedDescription
             }
-            self.generatingFile = nil
-            self.progress = 0
-            self.task = nil
+            self.finish(run)
         }
+    }
+
+    /// The LoRAs in `loras` that have no preview yet.
+    func missing(in loras: [DrawThingsLoRA]) -> [DrawThingsLoRA] {
+        loras.filter { !$0.filename.isEmpty && !store.hasThumbnail(for: $0.filename) }
+    }
+
+    /// Renders a preview, one after another, for every LoRA in `loras` without one, at weight 1
+    /// with its trigger word. A failed LoRA is noted in `errors` and the run goes on; it stops when
+    /// Draw Things can't be reached or on `cancel()`.
+    func generateMissing(_ loras: [DrawThingsLoRA], style: String, base: DrawThingsGenerationConfig) {
+        guard generatingFile == nil else { return }
+        let queue = missing(in: loras)
+        guard !queue.isEmpty else { return }
+        guard !base.model.isEmpty else {
+            for lora in queue { errors[lora.filename] = "Set a model first" }
+            return
+        }
+        batchRemaining = queue.count
+        generatingFile = queue[0].filename
+        progress = 0
+        run += 1
+        let run = run
+        task = Task { [weak self] in
+            guard let self else { return }
+            let client = self.makeClient()
+            guard await client.checkConnection() else {
+                self.errors[queue[0].filename] = DrawThingsError
+                    .connectionFailed("Draw Things is not reachable").localizedDescription
+                self.finish(run)
+                return
+            }
+            for (index, lora) in queue.enumerated() {
+                if Task.isCancelled { break }
+                self.batchRemaining = queue.count - index
+                self.generatingFile = lora.filename
+                self.progress = 0
+                self.errors[lora.filename] = nil
+                do {
+                    try await self.render(loraFile: lora.filename, weight: 1, triggerWord: lora.triggerWord,
+                                          subject: nil, style: style, base: base, client: client)
+                } catch is CancellationError {
+                    break
+                } catch {
+                    self.errors[lora.filename] = error.localizedDescription
+                }
+            }
+            self.finish(run)
+        }
+    }
+
+    private func render(loraFile: String, weight: Double, triggerWord: String?, subject: String?,
+                        style: String, base: DrawThingsGenerationConfig,
+                        client: any DrawThingsProvider) async throws {
+        let prompt = LoRAPreview.prompt(style: style, triggerWord: triggerWord, subject: subject,
+                                        displayName: DrawThingsLoRA(filename: loraFile).name)
+        let config = LoRAPreview.config(loraFile: loraFile, weight: weight, base: base)
+        let images = try await client.generateImage(prompt: prompt, config: config) { [weak self] p in
+            Task { @MainActor in self?.progress = p.fraction }
+        }
+        try Task.checkCancellation()
+        guard let image = images.first else { throw DrawThingsError.invalidResponse }
+        try store.save(image, for: loraFile)
+    }
+
+    private func finish(_ run: Int) {
+        guard run == self.run else { return }
+        generatingFile = nil
+        progress = 0
+        batchRemaining = 0
+        task = nil
     }
 
     func cancel() {
@@ -226,6 +293,7 @@ final class LoRAPreviewGenerator: ObservableObject {
         task = nil
         generatingFile = nil
         progress = 0
+        batchRemaining = 0
     }
 
     /// Waits for the running preview (tests).
@@ -327,6 +395,48 @@ struct LoRAPreviewPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+    }
+}
+
+/// "Make missing previews": renders every Draw Things LoRA without a thumbnail in `styleProject`'s
+/// art style and settings, with progress and Cancel while it runs.
+struct MissingLoRAPreviewsButton: View {
+    let styleProject: StoryProject?
+    @ObservedObject private var generator = LoRAPreviewGenerator.shared
+    @ObservedObject private var store = LoRAThumbnailStore.shared
+    @ObservedObject private var assets = DrawThingsAssetManager.shared
+
+    var body: some View {
+        let missing = generator.missing(in: assets.loras)
+        if generator.batchRemaining > 0 {
+            HStack(spacing: 6) {
+                ProgressView(value: generator.progress)
+                    .frame(width: 60)
+                Text("LoRA previews: \(generator.batchRemaining) left")
+                    .font(.caption)
+                    .foregroundColor(.neuTextSecondary)
+                Button("Cancel") { generator.cancel() }
+                    .font(.caption)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("loraPreview_batchCancel")
+            }
+        } else if !missing.isEmpty {
+            Button {
+                generator.generateMissing(missing, style: styleProject?.artStyle ?? "",
+                                          base: styleProject.map(LoRAPreview.baseConfig(project:))
+                                              ?? DrawThingsGenerationConfig(model: ""))
+            } label: {
+                Label("Make \(missing.count) LoRA preview\(missing.count == 1 ? "" : "s")",
+                      systemImage: "wand.and.stars")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+            .disabled(styleProject == nil || generator.isGenerating)
+            .help(styleProject == nil
+                  ? "Create a story first: previews use a story's art style and model"
+                  : "Renders a preview for every LoRA without one, in the reference style story")
+            .accessibilityIdentifier("loraPreview_makeMissing")
         }
     }
 }

@@ -191,6 +191,8 @@ struct CharacterStudioView: View {
             .help("The story whose art style and model Generate uses for the reference image")
             .accessibilityIdentifier("characterStudio_stylePicker")
 
+            MissingLoRAPreviewsButton(styleProject: styleProject)
+
             Spacer()
 
             if let addedMessage {
