@@ -10,6 +10,8 @@ private final class LMStudioStub: URLProtocol {
         var calls: [String] = []
         var loadFails = false
         var loadDelay: TimeInterval = 0
+        /// LM Studio's just-in-time loading: `/v1/models` then lists every model, not only loaded ones.
+        var jitOn = false
     }
     private static let lock = NSLock()
     private static var _state = State()
@@ -36,6 +38,12 @@ private final class LMStudioStub: URLProtocol {
             body = Data((stream ? chunk : message).utf8)
         } else if path == "/api/v0/models" {
             body = Self.state.modelsJSON
+        } else if path == "/v1/models" {
+            let all = ((try? JSONSerialization.jsonObject(with: Self.state.modelsJSON)) as? [String: Any])?["data"]
+                as? [[String: Any]] ?? []
+            let listed = all.filter { Self.state.jitOn || ($0["state"] as? String) == "loaded" }
+                .map { ["id": $0["id"] as? String ?? "", "object": "model"] }
+            body = (try? JSONSerialization.data(withJSONObject: ["object": "list", "data": listed])) ?? Data()
         } else if path == "/api/v1/models/load" {
             let model = Self.bodyJSON(of: request)["model"] as? String ?? "<none>"
             Self.state.calls.append("load \(model)")
@@ -215,5 +223,33 @@ final class LLMModelWiringTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("No model is loaded"), error.localizedDescription)
         }
         XCTAssertEqual(LMStudioStub.state.calls, [])
+    }
+
+    // MARK: Just-in-time loading and cancelling
+
+    func testWithJITOnLMStudioLoadsTheModelItself() async throws {
+        let client = makeClient(model: "qwen3", loaded: nothingLoaded)
+        LMStudioStub.state.jitOn = true
+        _ = try await client.generateText(prompt: "p", model: client.defaultModel, options: .default)
+        XCTAssertEqual(LMStudioStub.state.calls, ["chat qwen3"])
+    }
+
+    func testCancellingStopsWaitingForALoadButTheLoadIsShared() async throws {
+        let client = makeClient(model: "qwen3", loaded: nothingLoaded)
+        LMStudioStub.state.loadDelay = 1.5
+        let started = Date()
+        let first = Task { try await client.generateText(prompt: "p", model: client.defaultModel, options: .default) }
+        try await Task.sleep(for: .milliseconds(300))
+        first.cancel()
+        do {
+            _ = try await first.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "cancel must not wait for the load")
+        // A new request joins the load still running instead of starting another.
+        _ = try await client.generateText(prompt: "p", model: client.defaultModel, options: .default)
+        XCTAssertEqual(LMStudioStub.state.calls, ["load qwen3", "chat qwen3"])
     }
 }

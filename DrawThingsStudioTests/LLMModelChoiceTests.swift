@@ -40,6 +40,9 @@ final class LLMModelChoiceTests: XCTestCase {
         XCTAssertTrue(OpenAICompatibleClient.isLoaded("cydonia", in: ["cydonia"]))
         XCTAssertFalse(OpenAICompatibleClient.isLoaded("cydonia", in: ["cydonia-24b"]))
         XCTAssertFalse(OpenAICompatibleClient.isLoaded("cydonia", in: []))
+        XCTAssertTrue(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:12"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:abliterated"]))
+        XCTAssertFalse(OpenAICompatibleClient.isLoaded("qwen3", in: ["qwen3:"]))
     }
 
     func testAChosenModelIsSentEvenWhenSeveralAreLoaded() throws {
