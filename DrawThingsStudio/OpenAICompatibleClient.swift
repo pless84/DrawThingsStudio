@@ -61,7 +61,8 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         host: String = "localhost",
         port: Int? = nil,
         defaultModel: String = "default",
-        apiKey: String? = nil
+        apiKey: String? = nil,
+        protocolClasses: [AnyClass]? = nil
     ) {
         self.providerType = providerType
         self.host = host
@@ -73,6 +74,8 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
         config.timeoutIntervalForRequest = LLMGenerationOptions.standardTimeout
         // Generation requests set their own wait (`LLMGenerationOptions.timeout`); this caps the total.
         config.timeoutIntervalForResource = LLMGenerationOptions.maxRequestDuration
+        // Tests serve replies from a URLProtocol stub (the sandboxed test host can't listen on a port).
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         self.session = URLSession(configuration: config)
     }
 
@@ -165,18 +168,30 @@ final class OpenAICompatibleClient: LLMProvider, ObservableObject {
 
     // MARK: - Model Choice
 
-    /// The language models LM Studio has loaded (`/api/v0/models`, state "loaded"); nil for other
-    /// servers or when the list can't be read.
-    func loadedModelIDs() async -> [String]? {
+    /// The models of `types` LM Studio has loaded (`/api/v0/models`, state "loaded"); nil for other
+    /// servers or when the list can't be read. "llm" = text, "vlm" = vision.
+    func loadedModelIDs(types: Set<String> = ["llm", "vlm"]) async -> [String]? {
         guard providerType == .lmStudio, let base = baseURL,
               let url = URL(string: "/api/v0/models", relativeTo: base)?.absoluteURL else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         addAuthHeader(to: &request)
         guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let list = try? JSONDecoder().decode(LMStudioModelList.self, from: data) else { return nil }
-        return list.data.filter { $0.state == "loaded" && ($0.type == "llm" || $0.type == "vlm") }.map(\.id)
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return Self.loadedModels(in: data, types: types)
+    }
+
+    /// Reads LM Studio's `/api/v0/models` reply: ids of loaded models of `types`; nil if unreadable.
+    static func loadedModels(in data: Data, types: Set<String>) -> [String]? {
+        guard let list = try? JSONDecoder().decode(LMStudioModelList.self, from: data) else { return nil }
+        return list.data.filter { $0.state == "loaded" && types.contains($0.type ?? "") }.map(\.id)
+    }
+
+    /// Model for image descriptions when the caller names none: a vision model LM Studio has
+    /// loaded, else the default model (which may be text-only).
+    func defaultVisionModel() async -> String {
+        if let vision = await loadedModelIDs(types: ["vlm"])?.first { return vision }
+        return defaultModel
     }
 
     /// The model to send. A chosen model is sent as is. For "automatic", LM Studio needs exactly one

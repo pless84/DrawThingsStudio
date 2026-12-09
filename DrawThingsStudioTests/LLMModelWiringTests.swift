@@ -1,0 +1,148 @@
+import XCTest
+@testable import DrawThingsStudio
+
+/// Serves LM Studio replies in-process and records the model each chat request names.
+private final class LMStudioStub: URLProtocol {
+    struct State {
+        var modelsJSON = Data()
+        var sentModels: [String] = []
+    }
+    private static let lock = NSLock()
+    private static var _state = State()
+    static var state: State {
+        get { lock.lock(); defer { lock.unlock() }; return _state }
+        set { lock.lock(); _state = newValue; lock.unlock() }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let path = request.url?.path ?? ""
+        var body = Data()
+        var stream = false
+        if path.hasSuffix("/chat/completions") {
+            let sent = Self.bodyJSON(of: request)
+            stream = sent["stream"] as? Bool ?? false
+            Self.state.sentModels.append(sent["model"] as? String ?? "<none>")
+            let message = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"ok"}}]}"#
+            let chunk = #"data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}"# + "\n\ndata: [DONE]\n\n"
+            body = Data((stream ? chunk : message).utf8)
+        } else if path == "/api/v0/models" {
+            body = Self.state.modelsJSON
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                       headerFields: ["Content-Type": stream ? "text/event-stream" : "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private static func bodyJSON(of request: URLRequest) -> [String: Any] {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(&buffer, maxLength: buffer.count)
+                if n <= 0 { break }
+                data.append(buffer, count: n)
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+}
+
+/// A trimmed `/api/v0/models` reply as LM Studio 0.3 sends it.
+private func modelsJSON(_ models: [(id: String, type: String, state: String)]) -> Data {
+    let entries = models.map {
+        #"{"id":"\#($0.id)","object":"model","type":"\#($0.type)","publisher":"x","arch":"mistral","state":"\#($0.state)","max_context_length":32768}"#
+    }
+    return Data(#"{"object":"list","data":[\#(entries.joined(separator: ","))]}"#.utf8)
+}
+
+final class LLMModelWiringTests: XCTestCase {
+
+    private func makeClient(model: String = OpenAICompatibleClient.automaticModel,
+                            loaded: [(id: String, type: String, state: String)]) -> OpenAICompatibleClient {
+        LMStudioStub.state = .init(modelsJSON: modelsJSON(loaded))
+        return OpenAICompatibleClient(providerType: .lmStudio, host: "localhost", port: 1234,
+                                      defaultModel: model, protocolClasses: [LMStudioStub.self])
+    }
+
+    private let oneLoaded: [(id: String, type: String, state: String)] = [
+        ("cydonia", "llm", "loaded"), ("qwen3", "llm", "not-loaded"), ("nomic-embed", "embeddings", "loaded")
+    ]
+
+    // MARK: Reading LM Studio's list
+
+    func testLoadedModelsReadsStateAndType() {
+        let data = modelsJSON([("cydonia", "llm", "loaded"), ("cydonia:2", "llm", "loaded"),
+                               ("qwen-vl", "vlm", "loaded"), ("qwen3", "llm", "not-loaded"),
+                               ("nomic-embed", "embeddings", "loaded")])
+        XCTAssertEqual(OpenAICompatibleClient.loadedModels(in: data, types: ["llm", "vlm"]),
+                       ["cydonia", "cydonia:2", "qwen-vl"])
+        XCTAssertEqual(OpenAICompatibleClient.loadedModels(in: data, types: ["vlm"]), ["qwen-vl"])
+        XCTAssertNil(OpenAICompatibleClient.loadedModels(in: Data("<html>".utf8), types: ["llm"]))
+    }
+
+    // MARK: Every request path sends the resolved model
+
+    func testAutomaticRequestsNameTheLoadedModel() async throws {
+        let client = makeClient(loaded: oneLoaded)
+        _ = try await client.generateText(prompt: "p", model: client.defaultModel, options: .default)
+        _ = try await client.generateTextStreaming(prompt: "p", model: client.defaultModel, options: .default) { _ in }
+        _ = try await client.chat(messages: [.user("p")])
+        _ = try await client.describeImage(Data([1]), systemPrompt: "s", userMessage: "u", model: client.defaultModel)
+        XCTAssertEqual(LMStudioStub.state.sentModels, ["cydonia", "cydonia", "cydonia", "cydonia"])
+    }
+
+    func testAChosenModelIsSentAsIs() async throws {
+        let client = makeClient(model: "qwen3", loaded: oneLoaded)
+        _ = try await client.generateText(prompt: "p", model: client.defaultModel, options: .default)
+        XCTAssertEqual(LMStudioStub.state.sentModels, ["qwen3"])
+    }
+
+    func testSeveralLoadedModelsStopBeforeSending() async {
+        let client = makeClient(loaded: [("cydonia", "llm", "loaded"), ("cydonia:2", "llm", "loaded")])
+        do {
+            _ = try await client.generateText(prompt: "p", model: client.defaultModel, options: .default)
+            XCTFail("expected an error asking for a model")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("cydonia, cydonia:2"), error.localizedDescription)
+        }
+        XCTAssertEqual(LMStudioStub.state.sentModels, [])
+    }
+
+    // MARK: Image descriptions
+
+    func testDescribeImagePrefersALoadedVisionModel() async {
+        let client = makeClient(model: "cydonia", loaded: [("cydonia", "llm", "loaded"), ("qwen-vl", "vlm", "loaded")])
+        let model = await client.defaultVisionModel()
+        XCTAssertEqual(model, "qwen-vl")
+    }
+
+    func testDescribeImageFallsBackToTheDefaultModel() async {
+        let client = makeClient(model: "cydonia", loaded: [("cydonia", "llm", "loaded")])
+        let model = await client.defaultVisionModel()
+        XCTAssertEqual(model, "cydonia")
+    }
+
+    // MARK: AI Generate's first selection
+
+    func testAIGenerateStartsOnTheSettingsModelWhenListed() {
+        XCTAssertEqual(AIGenerationViewModel.initialModel(configured: "qwen3", available: ["cydonia", "qwen3"],
+                                                          loaded: ["cydonia"]), "qwen3")
+    }
+
+    func testAIGenerateOtherwiseStartsOnALoadedLanguageModel() {
+        XCTAssertEqual(AIGenerationViewModel.initialModel(configured: "", available: ["a-embed", "b", "c"],
+                                                          loaded: ["c"]), "c")
+        XCTAssertEqual(AIGenerationViewModel.initialModel(configured: "gone", available: ["a-embed", "b"],
+                                                          loaded: []), "b")
+        XCTAssertEqual(AIGenerationViewModel.initialModel(configured: "", available: [], loaded: []),
+                       OpenAICompatibleClient.automaticModel)
+    }
+}

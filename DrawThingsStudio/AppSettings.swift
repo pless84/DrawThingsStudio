@@ -448,6 +448,7 @@ struct SettingsView: View {
                             LLMModelPicker(selection: $settings.lmStudioModel,
                                            automaticLabel: "Automatic (the loaded model)",
                                            identifier: "settings_lmStudioModel",
+                                           serverAddress: "\(settings.lmStudioHost):\(settings.lmStudioPort)",
                                            loadModels: loadProviderModels)
                         }
                         Text("OpenAI-compatible API on port 1234 by default.")
@@ -463,6 +464,7 @@ struct SettingsView: View {
                             LLMModelPicker(selection: $settings.janModel,
                                            automaticLabel: "Server default",
                                            identifier: "settings_janModel",
+                                           serverAddress: "\(settings.janHost):\(settings.janPort)",
                                            loadModels: loadProviderModels)
                         }
                         neuSettingsRow("API Key") {
@@ -905,6 +907,8 @@ struct LLMModelPicker: View {
     @Binding var selection: String
     let automaticLabel: String
     let identifier: String
+    /// host:port; the list reloads when it changes.
+    let serverAddress: String
     let loadModels: () async throws -> LLMModelChoices
 
     @State private var choices = LLMModelChoices(available: [], loaded: [])
@@ -935,16 +939,25 @@ struct LLMModelPicker: View {
                 Text(loadError).font(.caption).foregroundColor(.red)
             }
         }
-        .task { await refresh() }
+        .task(id: serverAddress) {
+            // Typing a host fires one change per key: wait until it settles.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            await refresh()
+        }
     }
 
     private func refresh() async {
         loading = true
         defer { loading = false }
         do {
-            choices = try await loadModels()
+            let loaded = try await loadModels()
+            guard !Task.isCancelled else { return }  // the address changed meanwhile
+            choices = loaded
             loadError = nil
         } catch {
+            guard !Task.isCancelled else { return }
+            choices = LLMModelChoices(available: [], loaded: [])
             loadError = "Couldn't list models: \(error.localizedDescription)"
         }
     }

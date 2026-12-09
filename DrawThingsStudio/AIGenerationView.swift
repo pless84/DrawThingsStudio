@@ -79,11 +79,13 @@ class AIGenerationViewModel: ObservableObject {
         case .lmStudio:
             self.host = AppSettings.shared.lmStudioHost
             self.port = String(AppSettings.shared.lmStudioPort)
-            self.selectedModel = "default"
+            self.selectedModel = AppSettings.shared.lmStudioModel.isEmpty
+                ? OpenAICompatibleClient.automaticModel : AppSettings.shared.lmStudioModel
         case .jan:
             self.host = AppSettings.shared.janHost
             self.port = String(AppSettings.shared.janPort)
-            self.selectedModel = "default"
+            self.selectedModel = AppSettings.shared.janModel.isEmpty
+                ? OpenAICompatibleClient.automaticModel : AppSettings.shared.janModel
         }
     }
 
@@ -127,15 +129,32 @@ class AIGenerationViewModel: ObservableObject {
             // Load models
             do {
                 availableModels = try await client.listModels()
-                if let firstModel = availableModels.first {
-                    selectedModel = firstModel.name
-                }
+                let loaded = await (client as? OpenAICompatibleClient)?.loadedModelIDs() ?? []
+                selectedModel = Self.initialModel(configured: configuredModel,
+                                                  available: availableModels.map(\.name), loaded: loaded)
             } catch {
                 errorMessage = "Failed to load models: \(error.localizedDescription)"
             }
         } else {
             connectionStatus = .error("Could not connect to \(currentProvider.displayName)")
         }
+    }
+
+    /// The model chosen in Settings for the current provider ("" = automatic).
+    private var configuredModel: String {
+        switch currentProvider {
+        case .ollama: return settings.ollamaDefaultModel
+        case .lmStudio: return settings.lmStudioModel
+        case .jan: return settings.janModel
+        }
+    }
+
+    /// First selection after connecting: the Settings model if the server lists it, else a loaded
+    /// language model, else the first language model listed (embedding models are skipped).
+    nonisolated static func initialModel(configured: String, available: [String], loaded: [String]) -> String {
+        if !configured.isEmpty, available.contains(configured) { return configured }
+        if let first = LLMModelChoices(available: available, loaded: loaded).models.first { return first }
+        return configured.isEmpty ? OpenAICompatibleClient.automaticModel : configured
     }
 
     func disconnect() {
