@@ -43,7 +43,8 @@ struct DrawThingsStudioApp: App {
         //   v3: switched to explicit store URL
         //   v4: added SceneVariant.isApproved (additive — no wipe needed)
         //   v5: comic models + scene dialogue lines (additive)
-        let currentSchemaVersion = 5
+        //   v6: Character Studio — StoryCharacter.isInLibrary / libraryCharacterId (additive)
+        let currentSchemaVersion = 6
         let lastDestructiveVersion = 3  // last version that required a store wipe
         let schemaVersionKey = "dts.schemaVersion"
 

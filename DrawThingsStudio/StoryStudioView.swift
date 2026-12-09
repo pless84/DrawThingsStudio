@@ -17,6 +17,9 @@ struct StoryStudioView: View {
     @State private var comicVM: ComicLayoutViewModel?
     /// Project waiting for the delete confirmation.
     @State private var projectToDelete: StoryProject?
+    @Query(filter: #Predicate<StoryCharacter> { $0.isInLibrary }) private var libraryCharacters: [StoryCharacter]
+    /// Story character waiting for the "Update from Character Studio" confirmation.
+    @State private var characterToUpdate: StoryCharacter?
 
     enum StudioMode { case scenes, comic }
 
@@ -78,6 +81,22 @@ struct StoryStudioView: View {
                 .accessibilityIdentifier("storyStudio_confirmDeleteProject")
         } message: { project in
             Text(StoryStudioViewModel.deleteConfirmationMessage(for: project))
+        }
+        .alert(
+            "Update from Character Studio?",
+            isPresented: Binding(get: { characterToUpdate != nil }, set: { if !$0 { characterToUpdate = nil } }),
+            presenting: characterToUpdate
+        ) { character in
+            Button("Cancel", role: .cancel) {}
+            Button("Update") {
+                if let source = CharacterLibrary.source(of: character, in: libraryCharacters) {
+                    CharacterLibrary.update(character, from: source, in: modelContext)
+                    viewModel.updateAssembledPrompt()
+                }
+            }
+            .accessibilityIdentifier("storyStudio_confirmUpdateCharacter")
+        } message: { character in
+            Text("\(character.name)'s details in this story are replaced with the Character Studio version. Scenes keep the character.")
         }
     }
 
@@ -436,22 +455,43 @@ struct StoryStudioView: View {
 
     // MARK: - Characters Section
 
+    private var sortedLibraryCharacters: [StoryCharacter] {
+        libraryCharacters.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     private func charactersSection(project: StoryProject) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 NeuSectionHeader("Characters", icon: "person.2")
                 Spacer()
-                Button(action: {
-                    let character = StoryCharacter(name: "New Character", sortOrder: project.characters.count)
-                    character.project = project
-                    project.characters.append(character)
-                    viewModel.editingCharacter = character
-                    viewModel.showingCharacterEditor = true
-                }) {
+                Menu {
+                    Button("New Character") {
+                        let character = StoryCharacter(name: "New Character", sortOrder: project.characters.count)
+                        character.project = project
+                        project.characters.append(character)
+                        viewModel.editingCharacter = character
+                        viewModel.showingCharacterEditor = true
+                    }
+                    .accessibilityIdentifier("storyStudio_newCharacter")
+                    Section("From Character Studio") {
+                        if libraryCharacters.isEmpty {
+                            Text("No characters in Character Studio")
+                        }
+                        ForEach(sortedLibraryCharacters) { source in
+                            Button(source.name) {
+                                CharacterLibrary.addToProject(source, project: project, in: modelContext)
+                            }
+                            .disabled(project.characters.contains { $0.libraryCharacterId == source.id })
+                        }
+                    }
+                } label: {
                     Image(systemName: "plus")
                         .font(.caption)
                 }
-                .buttonStyle(NeumorphicIconButtonStyle())
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("New character, or one from Character Studio")
                 .accessibilityIdentifier("storyStudio_addCharacter")
             }
             .padding(.horizontal, 12)
@@ -507,6 +547,14 @@ struct StoryStudioView: View {
                         viewModel.editingCharacter = character
                         viewModel.showingCharacterEditor = true
                     }
+                    if CharacterLibrary.source(of: character, in: libraryCharacters) != nil {
+                        Button("Update from Character Studio…") { characterToUpdate = character }
+                    } else {
+                        Button("Add to Character Studio") {
+                            CharacterLibrary.addToLibrary(character, in: modelContext)
+                        }
+                    }
+                    Divider()
                     Button("Delete", role: .destructive) {
                         viewModel.deleteCharacter(character)
                     }

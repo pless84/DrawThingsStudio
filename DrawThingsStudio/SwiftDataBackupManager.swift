@@ -230,6 +230,43 @@ final class SwiftDataBackupManager {
         logger.info("Story restore complete: \(count) projects")
         return count
     }
+
+    // MARK: - Character Studio backup/restore
+
+    private var characterLibraryURL: URL { backupDirectory.appendingPathComponent("character_library.json") }
+
+    func backupCharacterLibrary(_ characters: [StoryCharacter]) {
+        guard !characters.isEmpty else { return }
+        do {
+            try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        } catch {
+            logger.error("Failed to create backup directory: \(error.localizedDescription)")
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let backups = characters.map { StoryCharacterBackup(from: $0) }
+        if let data = try? encoder.encode(backups) {
+            try? data.write(to: characterLibraryURL, options: .atomic)
+            logger.info("Character Studio backup written: \(backups.count) characters")
+        }
+    }
+
+    func restoreCharacterLibrary(into context: ModelContext, existing: [StoryCharacter]) -> Int {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: characterLibraryURL),
+              let backups = try? decoder.decode([StoryCharacterBackup].self, from: data) else { return 0 }
+        let existingIDs = Set(existing.map(\.id))
+        var count = 0
+        for backup in backups where !existingIDs.contains(backup.id) {
+            backup.insert(into: context).isInLibrary = true
+            count += 1
+        }
+        logger.info("Character Studio restore complete: \(count) characters")
+        return count
+    }
 }
 
 // MARK: - Story Studio Codable backup structs
@@ -306,14 +343,7 @@ struct StoryProjectBackup: Codable {
         if let comicDPI { project.comicDPI = comicDPI }
         context.insert(project)
         for c in characters {
-            let char = c.toModel()
-            char.project = project
-            context.insert(char)
-            for a in c.appearances {
-                let app = a.toModel()
-                app.character = char
-                context.insert(app)
-            }
+            c.insert(into: context).project = project
         }
         for s in settings {
             let setting = s.toModel()
@@ -376,6 +406,9 @@ struct StoryCharacterBackup: Codable {
     let sortOrder: Int
     let createdAt: Date
     let appearances: [CharacterAppearanceBackup]
+    // Optional so backups written before Character Studio still decode.
+    let isInLibrary: Bool?
+    let libraryCharacterId: UUID?
 
     init(from c: StoryCharacter) {
         id = c.id; name = c.name; promptFragment = c.promptFragment
@@ -387,6 +420,7 @@ struct StoryCharacterBackup: Codable {
         moodboardWeight = c.moodboardWeight; preferredSeed = c.preferredSeed
         sortOrder = c.sortOrder; createdAt = c.createdAt
         appearances = c.appearances.sorted { $0.sortOrder < $1.sortOrder }.map { CharacterAppearanceBackup(from: $0) }
+        isInLibrary = c.isInLibrary; libraryCharacterId = c.libraryCharacterId
     }
 
     func toModel() -> StoryCharacter {
@@ -396,7 +430,21 @@ struct StoryCharacterBackup: Codable {
             age: age, species: species, loraFilename: loraFilename, loraWeight: loraWeight,
             moodboardWeight: moodboardWeight, preferredSeed: preferredSeed, sortOrder: sortOrder)
         c.id = id; c.primaryReferenceImageData = primaryReferenceImageData; c.createdAt = createdAt
+        c.isInLibrary = isInLibrary ?? false; c.libraryCharacterId = libraryCharacterId
         return c
+    }
+
+    /// Inserts the character and its appearances.
+    @discardableResult
+    func insert(into context: ModelContext) -> StoryCharacter {
+        let char = toModel()
+        context.insert(char)
+        for a in appearances {
+            let app = a.toModel()
+            app.character = char
+            context.insert(app)
+        }
+        return char
     }
 }
 

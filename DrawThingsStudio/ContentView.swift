@@ -38,6 +38,7 @@ struct ContentView: View {
                 sidebarButton("StoryFlow", icon: "hammer", item: .workflow)
                 sidebarButton("Generate Image", icon: "photo.badge.plus", item: .generateImage)
                 sidebarButton("Story Studio", icon: "book.pages", item: .storyStudio)
+                sidebarButton("Character Studio", icon: "person.crop.rectangle.stack", item: .characterStudio)
 
                 NeuSectionHeader("Library", icon: "books.vertical")
                     .padding(.horizontal, 16)
@@ -132,6 +133,9 @@ struct ContentView: View {
                         selectedItem: $selectedItem
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                } else if selectedItem == .characterStudio {
+                    CharacterStudioView(viewModel: storyStudioViewModel)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 } else if selectedItem == .storyProjects {
                     StoryProjectLibraryView(
                         storyViewModel: storyStudioViewModel,
@@ -296,6 +300,7 @@ enum SidebarItem: String, Identifiable {
     case generateImage
     case imageInspector
     case storyStudio
+    case characterStudio
     case projectBrowser
     case imageBrowser
     case savedPipelines
@@ -1626,6 +1631,7 @@ private struct BackupCoordinator: View {
     @Query private var workflows: [SavedWorkflow]
     @Query private var pipelines: [SavedPipeline]
     @Query private var storyProjects: [StoryProject]
+    @Query(filter: #Predicate<StoryCharacter> { $0.isInLibrary }) private var libraryCharacters: [StoryCharacter]
     @Environment(\.modelContext) private var modelContext
 
     var body: some View {
@@ -1635,6 +1641,7 @@ private struct BackupCoordinator: View {
             .onChange(of: workflows.count) { _, _ in Task { await runBackup() } }
             .onChange(of: pipelines.count) { _, _ in Task { await runBackup() } }
             .onChange(of: storyProjects.count) { _, _ in Task { await runBackup() } }
+            .onChange(of: libraryCharacters.count) { _, _ in Task { await runBackup() } }
     }
 
     @MainActor
@@ -1650,11 +1657,16 @@ private struct BackupCoordinator: View {
                     existingPipelines: pipelines
                 )
                 let restoredStory = manager.restoreStoryProjects(into: modelContext, existingProjects: storyProjects)
-                if counts.presets + counts.workflows + counts.pipelines + restoredStory > 0 {
+                let restoredLibrary = manager.restoreCharacterLibrary(into: modelContext, existing: libraryCharacters)
+                if counts.presets + counts.workflows + counts.pipelines + restoredStory + restoredLibrary > 0 {
                     try? modelContext.save()
                 }
             }
             UserDefaults.standard.removeObject(forKey: "dts.needsBackupRestore")
+        }
+        // First launch with Character Studio: copy the stories' characters into it.
+        if CharacterLibrary.seedIfNeeded(in: modelContext) > 0 {
+            try? modelContext.save()
         }
         await runBackup()
     }
@@ -1664,6 +1676,7 @@ private struct BackupCoordinator: View {
         let manager = SwiftDataBackupManager.shared
         manager.backup(presets: presets, workflows: workflows, pipelines: pipelines)
         manager.backupStoryProjects(storyProjects)
+        manager.backupCharacterLibrary(libraryCharacters)
     }
 }
 

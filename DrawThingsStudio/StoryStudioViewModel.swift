@@ -748,13 +748,16 @@ final class StoryStudioViewModel: ObservableObject {
     /// `referenceError` / `referenceWarning` for that character's editor; a failure while that
     /// editor is closed is also reported in `errorMessage`.
     /// Not started while scenes or another reference image are generating.
-    func generateReferenceImage(for character: StoryCharacter) {
+    /// `styleProject` gives a Character Studio character (no project) the art style and model.
+    func generateReferenceImage(for character: StoryCharacter, styleProject: StoryProject? = nil) {
         guard !isGenerating, !isGeneratingReference else { return }
         let characterID = character.id
         let note = { (message: String) in ReferenceNote(characterID: characterID, message: message) }
         referenceWarning = nil
-        guard let project = character.project ?? selectedProject else {
-            referenceError = note("The character has no project")
+        guard let project = character.project ?? styleProject ?? selectedProject else {
+            referenceError = note(character.isInLibrary
+                ? "Choose a story whose style to use for the reference"
+                : "The character has no project")
             return
         }
         guard !project.baseModelName.isEmpty else {
@@ -802,7 +805,8 @@ final class StoryStudioViewModel: ObservableObject {
                     throw DrawThingsError.invalidResponse
                 }
                 character.primaryReferenceImageData = data
-                project.modifiedAt = Date()
+                // A Character Studio character only borrows the style; that story is unchanged.
+                character.project?.modifiedAt = Date()
             } catch is CancellationError {
                 // cancelReferenceGeneration() already reset the state.
                 return
@@ -832,9 +836,13 @@ final class StoryStudioViewModel: ObservableObject {
         referenceProgressFraction = 0
     }
 
-    /// The Character Editor for `character` is open.
+    /// Character shown in Character Studio's editor, which shows its own errors.
+    @Published var characterStudioCharacterID: UUID?
+
+    /// The Character Editor for `character` is open (as a sheet or in Character Studio).
     private func isEditing(_ character: StoryCharacter) -> Bool {
-        showingCharacterEditor && editingCharacter?.id == character.id
+        (showingCharacterEditor && editingCharacter?.id == character.id)
+            || characterStudioCharacterID == character.id
     }
 
     private static func pngData(_ image: NSImage) -> Data? {
