@@ -231,6 +231,7 @@ User copies to Draw Things' StoryflowPipeline.js
 - **Shortcut catalog** - Every shortcut is a `ShortcutEntry` in `ShortcutCatalog.swift` (`Shortcut.*`). Menus bind keys from it, Help → Keyboard Shortcuts (⌘/, `KeyboardShortcutsView`) lists it, and `ShortcutCatalogTests` fails on two entries competing for the same keys. Add a shortcut there first
 - **Shared keys** - Keys reused across sections (⌥⌘↑/↓, ⌘↩) are each one routed View-menu item (`SharedKey`, `CommandRouting.sharedKeyAction`) acting on the open section; section menus show those commands without keys. Never move one key between menu items (`.when`): SwiftUI updates a key equivalent only when its menu opens, and a stale (even disabled) copy swallows the key; plain keys (arrows, Space, Delete, Tab) only via `onKeyPress` on focused views, never as menu key equivalents. In `onKeyPress` compare `press.modifiers.held` (⌘⌥⌃⇧ only), never raw `press.modifiers`: arrow keys always carry numeric-pad/function bits
 - **Accessibility** - Icon-only buttons get an `accessibilityLabel` matching their `.help`; VoiceOver wording for variants, panels and balloons lives in `AccessibilityText`; use `neuAnimation` / `neuWithAnimation` (not `.animation` / `withAnimation`) so Reduce Motion is respected; neumorphic button styles draw `NeuKeyboardFocusRing`
+- **Narrow columns** - `HSplitView` shrinks columns to their `minWidth` when modes or sections switch; in a narrow column, stack unbounded text above its buttons instead of beside them, and give it a `lineLimit`
 - **Hidden sections stay alive** - Workflow, Generate Image, Inspector and Story Studio are kept at opacity 0 (`ContentView`), so their in-view `.keyboardShortcut`s and focused values stay live; gate shortcuts on the selected section, never on whether the view exists
 - **SwiftData tests** - in-memory `ModelContainer(for: AppSchema.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))` and `ModelContext`; insert objects before setting relationships (SwiftData on macOS 14 crashes otherwise). Tests using SwiftUI types (`KeyboardShortcut`) need `import SwiftUI`
 - **Protocol-based LLM** - Swappable providers without UI changes
@@ -341,6 +342,7 @@ Run Draw Things' `gRPCServerCLI-macOS` with `--no-flash-attention`, or generatio
 - Menu key equivalents (⌘1, ⌥⌘↓ …) fire only while the app is frontmost; keys sent to a background window reach focused views but not menus
 - Launch with `open -n --env …` (not the binary directly) so the menu bar is reachable by automation
 - macOS localizes key equivalents to the keyboard layout (on Danish ⌘/ shows as ⌘´), so the menu can differ from `ShortcutEntry.display`
+- Debugging a menu key: log `NSApp.mainMenu` items' `keyEquivalent` / `isEnabled` from a temporary `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` with an os `Logger`, read via `/usr/bin/log show --predicate 'subsystem == "…"'` (zsh's `log` builtin shadows it). Don't open menus while reproducing: opening one refreshes its items and hides the bug
 
 ### Sandboxed Storage Location
 The app is sandboxed. All file-based storage is under the container:
