@@ -31,6 +31,11 @@ xcodebuild -project DrawThingsStudio.xcodeproj -scheme DrawThingsStudio -configu
 
 # Build for release
 xcodebuild -project DrawThingsStudio.xcodeproj -scheme DrawThingsStudio -configuration Release build
+
+# Unit tests only (CI equivalent; UI tests run locally)
+xcodebuild test -project DrawThingsStudio.xcodeproj -scheme DrawThingsStudio -destination 'platform=macOS' -only-testing:DrawThingsStudioTests
+# Real compile errors: grep -E "\.swift:[0-9]+:[0-9]+: error|BUILD (SUCCEEDED|FAILED)" (other lines contain "error:" strings; -quiet prints false "failed with exit code 0")
+# New .swift files need no project.pbxproj edits (file-system synchronized groups)
 ```
 
 Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
@@ -226,6 +231,8 @@ User copies to Draw Things' StoryflowPipeline.js
 - **Shortcut catalog** - Every shortcut is a `ShortcutEntry` in `ShortcutCatalog.swift` (`Shortcut.*`). Menus bind keys from it, Help → Keyboard Shortcuts (⌘/, `KeyboardShortcutsView`) lists it, and `ShortcutCatalogTests` fails on two entries competing for the same keys. Add a shortcut there first
 - **Shared keys** - Keys reused across sections (⌥⌘↑/↓, ⌘↩) are bound with `.keyboardShortcut(.when(active, entry))`, so only the open section's menu item holds them; plain keys (arrows, Space, Delete, Tab) only via `onKeyPress` on focused views, never as menu key equivalents
 - **Accessibility** - Icon-only buttons get an `accessibilityLabel` matching their `.help`; VoiceOver wording for variants, panels and balloons lives in `AccessibilityText`; use `neuAnimation` / `neuWithAnimation` (not `.animation` / `withAnimation`) so Reduce Motion is respected; neumorphic button styles draw `NeuKeyboardFocusRing`
+- **Hidden sections stay alive** - Workflow, Generate Image, Inspector and Story Studio are kept at opacity 0 (`ContentView`), so their in-view `.keyboardShortcut`s and focused values stay live; gate shortcuts on the selected section, never on whether the view exists
+- **SwiftData tests** - in-memory `ModelContainer(for: AppSchema.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))` and `ModelContext`; insert objects before setting relationships (SwiftData on macOS 14 crashes otherwise). Tests using SwiftUI types (`KeyboardShortcut`) need `import SwiftUI`
 - **Protocol-based LLM** - Swappable providers without UI changes
 - **Singleton settings** - `AppSettings.shared` for global access
 
@@ -325,6 +332,9 @@ DrawThingsGenerationConfig → DrawThingsConfiguration (gRPC)
 ---
 
 ## Known Issues & Notes
+
+### Headless gRPCServerCLI
+Run Draw Things' `gRPCServerCLI-macOS` with `--no-flash-attention`, or generations come back as noise. Started from launchd it needs Full Disk Access to read Draw Things' models, and custom models need `custom.json` / `custom_lora.json` visible in its `Documents/Models`.
 
 ### Sandboxed Storage Location
 The app is sandboxed. All file-based storage is under the container:

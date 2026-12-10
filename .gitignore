@@ -23,3 +23,6 @@ Tests/
 
 # Command-line build output
 build/
+
+# Personal Claude Code notes
+CLAUDE.local.md
