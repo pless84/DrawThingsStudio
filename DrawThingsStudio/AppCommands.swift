@@ -224,7 +224,7 @@ extension FocusedValues {
 struct NavigationCommands: Commands {
     @FocusedValue(\.sidebarSelection) private var selection
     @FocusedValue(\.activeSection) private var section
-    @FocusedValue(\.workflowViewModel) private var workflow
+    @FocusedObject private var workflow: WorkflowBuilderViewModel?
     @FocusedObject private var story: StoryStudioViewModel?
     @FocusedObject private var comic: ComicLayoutViewModel?
     @FocusedObject private var imageGeneration: ImageGenerationViewModel?
@@ -284,7 +284,7 @@ struct NavigationCommands: Commands {
 
 struct FileCommands: Commands {
     @FocusedValue(\.activeSection) private var section
-    @FocusedValue(\.workflowViewModel) private var workflow
+    @FocusedObject private var workflow: WorkflowBuilderViewModel?
     @FocusedObject private var story: StoryStudioViewModel?
     @FocusedValue(\.characterStudioActions) private var characterStudio
 

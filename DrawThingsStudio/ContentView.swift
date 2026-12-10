@@ -144,7 +144,8 @@ struct ContentView: View {
                 routeDrop(providers)
             }
         }
-        .focusedSceneValue(\.workflowViewModel, workflowViewModel)
+        // View models as focused objects, so menus follow their published state (selection …).
+        .focusedSceneObject(workflowViewModel)
         .focusedSceneObject(storyStudioViewModel)
         .focusedSceneObject(imageGenViewModel)
         .focusedSceneValue(\.activeSection, selectedItem ?? .imageInspector)
