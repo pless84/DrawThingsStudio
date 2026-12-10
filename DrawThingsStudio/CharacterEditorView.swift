@@ -224,10 +224,7 @@ struct CharacterEditorView: View {
             .font(.caption)
             .buttonStyle(NeumorphicPlainButtonStyle())
             .disabled(generateDisabledReason != nil)
-            .help(generateDisabledReason
-                  ?? (character.project == nil
-                      ? "Generate a full-body reference image in the chosen story's art style with Draw Things"
-                      : "Generate a full-body reference image in the project's art style with Draw Things"))
+            .help(generateDisabledReason ?? generateHelp)
             .accessibilityIdentifier("characterEditor_generateRef")
             if let reason = generateDisabledReason {
                 Text(reason)
@@ -256,6 +253,14 @@ struct CharacterEditorView: View {
     }
 
     /// Why Generate is unavailable right now (nil = available).
+    private var generateHelp: String {
+        let text = character.project == nil
+            ? "Generate a full-body reference image in the chosen story's art style with Draw Things"
+            : "Generate a full-body reference image in the project's art style with Draw Things"
+        // The shortcut works in Character Studio, where the editor is embedded.
+        return isEmbedded ? Shortcut.generateReference.tooltip(text) : text
+    }
+
     private var generateDisabledReason: String? {
         if viewModel.isGenerating { return "Wait for scene generation to finish" }
         if viewModel.isGeneratingReference {

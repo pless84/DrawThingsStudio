@@ -145,7 +145,7 @@ struct ComicLayoutView: View {
                 }
                 .buttonStyle(NeumorphicButtonStyle(isProminent: true))
                 .disabled(vm.chapter == nil)
-                .help("Create pages for approved panels that are not placed yet")
+                .help(Shortcut.autoLayout.tooltip("Create pages for approved panels that are not placed yet"))
                 .accessibilityIdentifier("comic.autoLayout")
 
                 Button {
@@ -182,6 +182,7 @@ struct ComicLayoutView: View {
                 }
                 .buttonStyle(NeumorphicButtonStyle())
                 .disabled(vm.isExporting || isPreparingExport || !vm.canExport(scope: scope))
+                .help(Shortcut.exportPDF.tooltip("Export as PDF"))
                 .accessibilityIdentifier("comic.exportPDF")
 
                 Button {
@@ -191,6 +192,7 @@ struct ComicLayoutView: View {
                 }
                 .buttonStyle(NeumorphicButtonStyle())
                 .disabled(vm.isExporting || isPreparingExport || !vm.canExport(scope: scope))
+                .help(Shortcut.exportCBZ.tooltip("Export as CBZ comic archive"))
                 .accessibilityIdentifier("comic.exportCBZ")
             }
 

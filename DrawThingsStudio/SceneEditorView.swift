@@ -103,7 +103,7 @@ struct SceneEditorView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .disabled(viewModel.adjacentScene(by: -1) == nil)
-                .help("Previous panel")
+                .help(Shortcut.previousPanel.tooltip("Previous panel"))
                 .accessibilityLabel("Previous panel")
 
                 Text("\((currentIndex ?? 0) + 1)/\(scenes.count)")
@@ -115,7 +115,7 @@ struct SceneEditorView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .disabled(viewModel.adjacentScene(by: 1) == nil)
-                .help("Next panel")
+                .help(Shortcut.nextPanel.tooltip("Next panel"))
                 .accessibilityLabel("Next panel")
             }
         }

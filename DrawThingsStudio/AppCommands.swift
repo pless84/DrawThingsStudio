@@ -173,14 +173,14 @@ struct FileCommands: Commands {
         CommandGroup(replacing: .newItem) {
             let newItem = CommandRouting.newItem(in: section)
             Button(newItem?.title ?? "New") { perform(newItem) }
-                .keyboardShortcut("n", modifiers: .command)
+                .keyboardShortcut(Shortcut.newItem.keyboardShortcut)
                 .disabled(!canPerform(newItem))
 
             Button("New Chapter") {
                 guard let story, let project = story.selectedProject else { return }
                 story.addChapter(title: StoryStudioViewModel.chapterTitle("", existing: project.chapters.count))
             }
-            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .keyboardShortcut(Shortcut.newChapter.keyboardShortcut)
             .disabled(section != .storyStudio || story?.selectedProject == nil)
 
             Divider()
@@ -188,13 +188,13 @@ struct FileCommands: Commands {
             Button("Open Workflow...") {
                 Task { await workflow?.importWithOpenPanel() }
             }
-            .keyboardShortcut("o", modifiers: .command)
+            .keyboardShortcut(Shortcut.openWorkflow.keyboardShortcut)
             .disabled(!CommandRouting.workflowCommandsEnabled(in: section) || workflow == nil)
 
             Button("Save Workflow...") {
                 Task { await workflow?.exportWithSavePanel() }
             }
-            .keyboardShortcut("s", modifiers: .command)
+            .keyboardShortcut(Shortcut.saveWorkflow.keyboardShortcut)
             .disabled(!CommandRouting.workflowCommandsEnabled(in: section) || (workflow?.instructions.isEmpty ?? true))
         }
     }
@@ -256,39 +256,39 @@ struct StoryCommands: Commands {
         let scenes = mode == .scenes
         let generating = story?.isGenerating ?? false
         Button("Previous Panel") { story?.selectAdjacentScene(by: -1) }
-            .keyboardShortcut(.when(scenes, .upArrow, [.option, .command]))
+            .keyboardShortcut(.when(scenes, Shortcut.previousPanel))
             .disabled(!scenes || story?.adjacentScene(by: -1) == nil)
         Button("Next Panel") { story?.selectAdjacentScene(by: 1) }
-            .keyboardShortcut(.when(scenes, .downArrow, [.option, .command]))
+            .keyboardShortcut(.when(scenes, Shortcut.nextPanel))
             .disabled(!scenes || story?.adjacentScene(by: 1) == nil)
 
         Divider()
 
         Button("Generate Panel") { story?.generateScene() }
-            .keyboardShortcut(.when(scenes, .return))
+            .keyboardShortcut(.when(scenes, Shortcut.generatePanel))
             .disabled(!scenes || !(story?.canGenerateSelectedScene ?? false))
         Button("Generate Chapter") {
             if let chapter = story?.selectedChapter { story?.generateChapter(chapter) }
         }
-        .keyboardShortcut(.when(scenes, .return, [.command, .shift]))
+        .keyboardShortcut(.when(scenes, Shortcut.generateChapter))
         .disabled(!scenes || story?.selectedChapter == nil || generating)
         Button("Cancel Generation") { story?.cancelGeneration() }
-            .keyboardShortcut(.when(mode != nil && generating, ".", .command))
+            .keyboardShortcut(.when(mode != nil && generating, Shortcut.cancelGeneration))
             .disabled(mode == nil || !generating)
 
         Divider()
 
         Button("Previous Variant") { story?.selectAdjacentVariant(by: -1) }
-            .keyboardShortcut(.when(scenes, .leftArrow, [.option, .command]))
+            .keyboardShortcut(.when(scenes, Shortcut.previousVariant))
             .disabled(!scenes || story?.adjacentVariant(by: -1) == nil)
         Button("Next Variant") { story?.selectAdjacentVariant(by: 1) }
-            .keyboardShortcut(.when(scenes, .rightArrow, [.option, .command]))
+            .keyboardShortcut(.when(scenes, Shortcut.nextVariant))
             .disabled(!scenes || story?.adjacentVariant(by: 1) == nil)
         let variant = story?.selectedScene?.selectedVariant
         Button(variant?.isApproved == true ? "Unapprove Variant" : "Approve Variant") {
             story?.toggleApprovalOfSelectedVariant()
         }
-        .keyboardShortcut(.when(scenes, "a", [.command, .shift]))
+        .keyboardShortcut(.when(scenes, Shortcut.approveVariant))
         .disabled(!scenes || variant == nil)
 
         Divider()
@@ -297,7 +297,7 @@ struct StoryCommands: Commands {
             guard let story else { return }
             story.studioMode = story.studioMode == .comic ? .scenes : .comic
         }
-        .keyboardShortcut(.when(mode != nil, "m", [.command, .shift]))
+        .keyboardShortcut(.when(mode != nil, Shortcut.switchMode))
         .disabled(mode == nil)
     }
 
@@ -306,37 +306,37 @@ struct StoryCommands: Commands {
         let hasPanel = active && comic?.selectedPlacement != nil
         let canExport = active && !(comic?.isExporting ?? true) && (comic?.canExport(scope: .chapter) ?? false)
         Button("Previous Page") { comic?.selectAdjacentPage(by: -1) }
-            .keyboardShortcut(.when(active, .upArrow, [.option, .command]))
+            .keyboardShortcut(.when(active, Shortcut.previousPage))
             .disabled(!active || comic?.adjacentPage(by: -1) == nil)
         Button("Next Page") { comic?.selectAdjacentPage(by: 1) }
-            .keyboardShortcut(.when(active, .downArrow, [.option, .command]))
+            .keyboardShortcut(.when(active, Shortcut.nextPage))
             .disabled(!active || comic?.adjacentPage(by: 1) == nil)
 
         Divider()
 
         Button("Auto-Layout Chapter") { comic?.autoLayoutChapter() }
-            .keyboardShortcut(.when(active, "l", [.command, .shift]))
+            .keyboardShortcut(.when(active, Shortcut.autoLayout))
             .disabled(!active || comic?.chapter == nil)
 
         Divider()
 
         Button("Zoom In Panel") { comic?.zoomSelectedPanel(by: 1.1) }
-            .keyboardShortcut(.when(active, "=", .command))
+            .keyboardShortcut(.when(active, Shortcut.zoomIn))
             .disabled(!hasPanel)
         Button("Zoom Out Panel") { comic?.zoomSelectedPanel(by: 1 / 1.1) }
-            .keyboardShortcut(.when(active, "-", .command))
+            .keyboardShortcut(.when(active, Shortcut.zoomOut))
             .disabled(!hasPanel)
         Button("Reset Panel Crop") { comic?.resetSelectedPanelCrop() }
-            .keyboardShortcut(.when(active, "0", .command))
+            .keyboardShortcut(.when(active, Shortcut.resetCrop))
             .disabled(!hasPanel)
 
         Divider()
 
         Button("Export PDF…") { comic?.exportRequest = .pdf }
-            .keyboardShortcut(.when(active, "e", .command))
+            .keyboardShortcut(.when(active, Shortcut.exportPDF))
             .disabled(!canExport)
         Button("Export CBZ…") { comic?.exportRequest = .cbz }
-            .keyboardShortcut(.when(active, "e", [.command, .shift]))
+            .keyboardShortcut(.when(active, Shortcut.exportCBZ))
             .disabled(!canExport)
     }
 
@@ -346,16 +346,16 @@ struct StoryCommands: Commands {
         let next = active ? characters?.adjacentCharacter(1) : nil
         let generate = active ? characters?.generateReference : nil
         Button("Previous Character") { previous?() }
-            .keyboardShortcut(.when(active, .upArrow, [.option, .command]))
+            .keyboardShortcut(.when(active, Shortcut.previousCharacter))
             .disabled(previous == nil)
         Button("Next Character") { next?() }
-            .keyboardShortcut(.when(active, .downArrow, [.option, .command]))
+            .keyboardShortcut(.when(active, Shortcut.nextCharacter))
             .disabled(next == nil)
 
         Divider()
 
         Button("Generate Reference Image") { generate?() }
-            .keyboardShortcut(.when(active, .return))
+            .keyboardShortcut(.when(active, Shortcut.generateReference))
             .disabled(generate == nil)
     }
 }

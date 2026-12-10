@@ -158,6 +158,9 @@ Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
 | `ComicExporter.swift` / `ZipWriter.swift` | PDF and CBZ export, stored ZIP writer |
 | `ComicLayoutViewModel.swift` | Comic mode state: auto-layout, placement/balloon editing, export |
 | `ComicLayoutView.swift` / `ComicLayoutView+Subviews.swift` | Comic mode UI: pages, Canvas page editor, inspector, tray |
+| `AppCommands.swift` | Menu commands: View → Go to, section-aware File → New, Story / Comic / Character menus, command routing |
+| `ShortcutCatalog.swift` / `KeyboardShortcutsView.swift` | All keyboard shortcuts; Help → Keyboard Shortcuts window |
+| `AccessibilityText.swift` | VoiceOver wording for variants, panels and comic balloons |
 
 ## Architecture
 
@@ -219,7 +222,10 @@ User copies to Draw Things' StoryflowPipeline.js
 
 - **@MainActor ViewModels** - Thread-safe UI state management
 - **@Query macros** - SwiftData queries in views
-- **Focused values** - Keyboard shortcut coordination between views
+- **Focused values** - Keyboard shortcut coordination between views: `activeSection`, `sidebarSelection` and `characterStudioActions` via `focusedSceneValue`; the Story and Comic view models via `focusedSceneObject` / `@FocusedObject`
+- **Shortcut catalog** - Every shortcut is a `ShortcutEntry` in `ShortcutCatalog.swift` (`Shortcut.*`). Menus bind keys from it, Help → Keyboard Shortcuts (⌘/, `KeyboardShortcutsView`) lists it, and `ShortcutCatalogTests` fails on two entries competing for the same keys. Add a shortcut there first
+- **Shared keys** - Keys reused across sections (⌥⌘↑/↓, ⌘↩) are bound with `.keyboardShortcut(.when(active, entry))`, so only the open section's menu item holds them; plain keys (arrows, Space, Delete, Tab) only via `onKeyPress` on focused views, never as menu key equivalents
+- **Accessibility** - Icon-only buttons get an `accessibilityLabel` matching their `.help`; VoiceOver wording for variants, panels and balloons lives in `AccessibilityText`; use `neuAnimation` / `neuWithAnimation` (not `.animation` / `withAnimation`) so Reduce Motion is respected; neumorphic button styles draw `NeuKeyboardFocusRing`
 - **Protocol-based LLM** - Swappable providers without UI changes
 - **Singleton settings** - `AppSettings.shared` for global access
 
