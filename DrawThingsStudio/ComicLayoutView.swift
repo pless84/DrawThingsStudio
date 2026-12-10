@@ -238,6 +238,8 @@ struct ComicLayoutView: View {
 
 struct ComicPagesColumn: View {
     @ObservedObject var vm: ComicLayoutViewModel
+    /// The page list has keyboard focus (↑/↓ move between pages).
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -262,6 +264,13 @@ struct ComicPagesColumn: View {
                     }
                 }
                 .padding(10)
+            }
+            .focusable()
+            .focused($listFocused)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                vm.selectAdjacentPage(by: press.key == .upArrow ? -1 : 1)
+                return .handled
             }
 
             if let page = vm.selectedPage {
@@ -307,7 +316,7 @@ struct ComicPagesColumn: View {
                 .foregroundColor(selected ? .neuAccent : .neuTextSecondary)
         }
         .contentShape(Rectangle())
-        .onTapGesture { vm.selectedPage = page; vm.selectPlacement(nil) }
+        .onTapGesture { vm.selectedPage = page; vm.selectPlacement(nil); listFocused = true }
         .contextMenu {
             Button("Move Earlier") { vm.movePage(page, by: -1) }.disabled(index == 0)
             Button("Move Later") { vm.movePage(page, by: 1) }.disabled(index == count - 1)

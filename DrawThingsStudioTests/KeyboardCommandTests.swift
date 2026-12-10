@@ -216,4 +216,12 @@ final class KeyboardCommandTests: XCTestCase {
         vm.selectedScene = nil
         XCTAssertFalse(vm.canGenerateSelectedScene)
     }
+
+    // MARK: - Phase 3
+
+    func testNewChapterUsesTheTypedTitleElseANumberedOne() {
+        XCTAssertEqual(StoryStudioViewModel.chapterTitle("  The Final Whistle \n", existing: 2), "The Final Whistle")
+        XCTAssertEqual(StoryStudioViewModel.chapterTitle("", existing: 2), "Chapter 3")
+        XCTAssertEqual(StoryStudioViewModel.chapterTitle("   ", existing: 0), "Chapter 1")
+    }
 }
