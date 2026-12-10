@@ -48,4 +48,12 @@ final class ShortcutCatalogTests: XCTestCase {
         XCTAssertEqual(contexts, ShortcutContext.allCases, "each context has entries, in order")
         XCTAssertEqual(Shortcut.byContext.flatMap(\.entries).count, Shortcut.all.count)
     }
+
+    /// Arrow keys arrive with the numeric-pad flag (and Caps Lock may be on): a plain ↑ still counts as plain.
+    func testHeldModifiersIgnoreNumericPadAndCapsLock() {
+        XCTAssertTrue(EventModifiers.numericPad.held.isEmpty)
+        XCTAssertTrue(EventModifiers([.numericPad, .capsLock]).held.isEmpty)
+        XCTAssertEqual(EventModifiers([.numericPad, .shift]).held, .shift)
+        XCTAssertEqual(EventModifiers([.command, .capsLock]).held, .command)
+    }
 }

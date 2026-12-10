@@ -424,7 +424,7 @@ struct StoryStudioView: View {
             .focusable()
             .focused($panelListFocused)
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                guard press.modifiers.isEmpty else { return .ignored }
+                guard press.modifiers.held.isEmpty else { return .ignored }
                 viewModel.selectAdjacentScene(by: press.key == .upArrow ? -1 : 1)
                 return .handled
             }
@@ -813,13 +813,13 @@ struct StoryStudioView: View {
     /// Keys on the focused variant strip. ⌘⌫ deletes the selected variant (its image goes to the Trash).
     private func handleVariantKey(_ press: KeyPress) -> KeyPress.Result {
         switch press.key {
-        case .leftArrow where press.modifiers.isEmpty:
+        case .leftArrow where press.modifiers.held.isEmpty:
             viewModel.selectAdjacentVariant(by: -1)
-        case .rightArrow where press.modifiers.isEmpty:
+        case .rightArrow where press.modifiers.held.isEmpty:
             viewModel.selectAdjacentVariant(by: 1)
-        case .space where press.modifiers.isEmpty:
+        case .space where press.modifiers.held.isEmpty:
             viewModel.toggleApprovalOfSelectedVariant()
-        case .delete where press.modifiers == .command:
+        case .delete where press.modifiers.held == .command:
             guard let variant = viewModel.selectedScene?.selectedVariant else { return .ignored }
             viewModel.deleteVariant(variant)
         default:

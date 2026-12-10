@@ -272,7 +272,7 @@ struct ComicPagesColumn: View {
             .focusable()
             .focused($listFocused)
             .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                guard press.modifiers.isEmpty else { return .ignored }
+                guard press.modifiers.held.isEmpty else { return .ignored }
                 vm.selectAdjacentPage(by: press.key == .upArrow ? -1 : 1)
                 return .handled
             }
