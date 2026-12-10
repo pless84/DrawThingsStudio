@@ -8,19 +8,6 @@
 import SwiftUI
 import SwiftData
 
-// MARK: - Focused Values
-
-struct FocusedWorkflowKey: FocusedValueKey {
-    typealias Value = WorkflowBuilderViewModel
-}
-
-extension FocusedValues {
-    var workflowViewModel: WorkflowBuilderViewModel? {
-        get { self[FocusedWorkflowKey.self] }
-        set { self[FocusedWorkflowKey.self] = newValue }
-    }
-}
-
 // MARK: - App
 
 @main
@@ -119,7 +106,8 @@ struct DrawThingsStudioApp: App {
 
 /// Edit and Workflow menu items for StoryFlow. New/Open/Save are in `FileCommands`.
 struct WorkflowCommands: Commands {
-    @FocusedValue(\.workflowViewModel) private var focusedViewModel
+    // A focused object, not a focused value: menus then refresh when its selection changes.
+    @FocusedObject private var focusedViewModel: WorkflowBuilderViewModel?
     @FocusedValue(\.activeSection) private var section
 
     /// The workflow view model, only while StoryFlow is the open section.
