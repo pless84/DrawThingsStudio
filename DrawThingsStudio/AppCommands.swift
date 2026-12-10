@@ -79,6 +79,58 @@ enum NewItemCommand: Equatable {
     }
 }
 
+/// Keys several sections use for their own command. Each has one menu item (View menu) whose key
+/// never changes and which acts on the open section. SwiftUI updates a menu item's key equivalent
+/// only when its menu opens, and AppKit stops at the first item holding a key, even a disabled one:
+/// with the key moved between section items, a stale copy in an unopened menu swallowed it.
+enum SharedKey: CaseIterable {
+    case previous   // ⌥⌘↑
+    case next       // ⌥⌘↓
+    case generate   // ⌘↩
+
+    /// The item's title where the key does nothing.
+    var idleTitle: String {
+        switch self {
+        case .previous: return "Previous"
+        case .next: return "Next"
+        case .generate: return "Generate"
+        }
+    }
+
+    var shortcut: ShortcutEntry {
+        switch self {
+        case .previous: return Shortcut.previousPanel
+        case .next: return Shortcut.nextPanel
+        case .generate: return Shortcut.generatePanel
+        }
+    }
+}
+
+enum SharedKeyAction: Equatable {
+    case moveUp, moveDown
+    case previousPanel, nextPanel, generatePanel
+    case previousPage, nextPage
+    case previousCharacter, nextCharacter, generateReference
+    case generateImage
+
+    /// The catalog entry: its title names the menu item.
+    var shortcut: ShortcutEntry {
+        switch self {
+        case .moveUp: return Shortcut.moveUp
+        case .moveDown: return Shortcut.moveDown
+        case .previousPanel: return Shortcut.previousPanel
+        case .nextPanel: return Shortcut.nextPanel
+        case .generatePanel: return Shortcut.generatePanel
+        case .previousPage: return Shortcut.previousPage
+        case .nextPage: return Shortcut.nextPage
+        case .previousCharacter: return Shortcut.previousCharacter
+        case .nextCharacter: return Shortcut.nextCharacter
+        case .generateReference: return Shortcut.generateReference
+        case .generateImage: return Shortcut.generateImage
+        }
+    }
+}
+
 enum CommandRouting {
     static func newItem(in section: SidebarItem?) -> NewItemCommand? {
         switch section {
@@ -106,6 +158,29 @@ enum CommandRouting {
         guard let current, let index = ids.firstIndex(of: current) else { return offset > 0 ? ids.first : nil }
         let target = index + offset
         return ids.indices.contains(target) ? ids[target] : nil
+    }
+
+    /// What a shared key does in the open section, nil where it does nothing.
+    static func sharedKeyAction(_ key: SharedKey, in section: SidebarItem?,
+                                storyMode: StoryStudioViewModel.StudioMode?) -> SharedKeyAction? {
+        switch (key, section) {
+        case (.previous, .workflow): return .moveUp
+        case (.next, .workflow): return .moveDown
+        case (.generate, .generateImage): return .generateImage
+        case (.previous, .characterStudio): return .previousCharacter
+        case (.next, .characterStudio): return .nextCharacter
+        case (.generate, .characterStudio): return .generateReference
+        case (_, .storyStudio):
+            switch (key, storyMode) {
+            case (.previous, .scenes): return .previousPanel
+            case (.next, .scenes): return .nextPanel
+            case (.generate, .scenes): return .generatePanel
+            case (.previous, .comic): return .previousPage
+            case (.next, .comic): return .nextPage
+            default: return nil
+            }
+        default: return nil
+        }
     }
 
     /// The chapter a new scene goes into: the selected one, else the project's last chapter.
@@ -148,6 +223,12 @@ extension FocusedValues {
 
 struct NavigationCommands: Commands {
     @FocusedValue(\.sidebarSelection) private var selection
+    @FocusedValue(\.activeSection) private var section
+    @FocusedValue(\.workflowViewModel) private var workflow
+    @FocusedObject private var story: StoryStudioViewModel?
+    @FocusedObject private var comic: ComicLayoutViewModel?
+    @FocusedObject private var imageGeneration: ImageGenerationViewModel?
+    @FocusedValue(\.characterStudioActions) private var characters
 
     var body: some Commands {
         CommandGroup(after: .sidebar) {
@@ -157,6 +238,44 @@ struct NavigationCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(item.goToDigit ?? "0"), modifiers: .command)
                     .disabled(selection == nil)
             }
+            Divider()
+            ForEach(SharedKey.allCases, id: \.self) { key in
+                let action = CommandRouting.sharedKeyAction(
+                    key, in: section, storyMode: CommandRouting.storyMode(in: section, story: story))
+                let perform = action.flatMap(handler)
+                Button(action?.shortcut.title ?? key.idleTitle) { perform?() }
+                    .keyboardShortcut(key.shortcut.keyboardShortcut)
+                    .disabled(perform == nil)
+            }
+        }
+    }
+
+    /// What `action` does now, nil when it can't.
+    private func handler(for action: SharedKeyAction) -> (() -> Void)? {
+        switch action {
+        case .moveUp, .moveDown:
+            guard let workflow, workflow.hasSelection else { return nil }
+            return action == .moveUp ? { workflow.moveSelectedUp() } : { workflow.moveSelectedDown() }
+        case .previousPanel, .nextPanel:
+            let offset = action == .nextPanel ? 1 : -1
+            guard let story, story.adjacentScene(by: offset) != nil else { return nil }
+            return { _ = story.selectAdjacentScene(by: offset) }
+        case .generatePanel:
+            guard let story, story.canGenerateSelectedScene else { return nil }
+            return { story.generateScene() }
+        case .previousPage, .nextPage:
+            let offset = action == .nextPage ? 1 : -1
+            guard let comic, comic.adjacentPage(by: offset) != nil else { return nil }
+            return { _ = comic.selectAdjacentPage(by: offset) }
+        case .previousCharacter:
+            return characters?.adjacentCharacter(-1)
+        case .nextCharacter:
+            return characters?.adjacentCharacter(1)
+        case .generateReference:
+            return characters?.generateReference
+        case .generateImage:
+            guard let imageGeneration, imageGeneration.canGenerate else { return nil }
+            return { imageGeneration.generateOrRunPipeline() }
         }
     }
 }
@@ -228,9 +347,8 @@ struct FileCommands: Commands {
 // MARK: - Shared key equivalents
 
 extension KeyboardShortcut {
-    /// The shortcut while `active`, else none. Several menu items share keys (⌥⌘↑ is Move Up in
-    /// StoryFlow, Previous Panel in Story Studio, Previous Page in Comic, Previous Character in
-    /// Character Studio), so only the open section's item holds the key equivalent.
+    /// The shortcut while `active`, else none. Not for keys several sections share: an unopened
+    /// menu keeps a stale key equivalent, which swallows the key (see `SharedKey`).
     static func when(_ active: Bool, _ key: KeyEquivalent, _ modifiers: EventModifiers = .command) -> KeyboardShortcut? {
         active ? KeyboardShortcut(key, modifiers: modifiers) : nil
     }
@@ -255,17 +373,15 @@ struct StoryCommands: Commands {
     @ViewBuilder private var storyItems: some View {
         let scenes = mode == .scenes
         let generating = story?.isGenerating ?? false
+        // ⌥⌘↑/↓ and ⌘↩ live on the View menu's routed items (`SharedKey`).
         Button("Previous Panel") { story?.selectAdjacentScene(by: -1) }
-            .keyboardShortcut(.when(scenes, Shortcut.previousPanel))
             .disabled(!scenes || story?.adjacentScene(by: -1) == nil)
         Button("Next Panel") { story?.selectAdjacentScene(by: 1) }
-            .keyboardShortcut(.when(scenes, Shortcut.nextPanel))
             .disabled(!scenes || story?.adjacentScene(by: 1) == nil)
 
         Divider()
 
         Button("Generate Panel") { story?.generateScene() }
-            .keyboardShortcut(.when(scenes, Shortcut.generatePanel))
             .disabled(!scenes || !(story?.canGenerateSelectedScene ?? false))
         Button("Generate Chapter") {
             if let chapter = story?.selectedChapter { story?.generateChapter(chapter) }
@@ -306,10 +422,8 @@ struct StoryCommands: Commands {
         let hasPanel = active && comic?.selectedPlacement != nil
         let canExport = active && !(comic?.isExporting ?? true) && (comic?.canExport(scope: .chapter) ?? false)
         Button("Previous Page") { comic?.selectAdjacentPage(by: -1) }
-            .keyboardShortcut(.when(active, Shortcut.previousPage))
             .disabled(!active || comic?.adjacentPage(by: -1) == nil)
         Button("Next Page") { comic?.selectAdjacentPage(by: 1) }
-            .keyboardShortcut(.when(active, Shortcut.nextPage))
             .disabled(!active || comic?.adjacentPage(by: 1) == nil)
 
         Divider()
@@ -346,16 +460,13 @@ struct StoryCommands: Commands {
         let next = active ? characters?.adjacentCharacter(1) : nil
         let generate = active ? characters?.generateReference : nil
         Button("Previous Character") { previous?() }
-            .keyboardShortcut(.when(active, Shortcut.previousCharacter))
             .disabled(previous == nil)
         Button("Next Character") { next?() }
-            .keyboardShortcut(.when(active, Shortcut.nextCharacter))
             .disabled(next == nil)
 
         Divider()
 
         Button("Generate Reference Image") { generate?() }
-            .keyboardShortcut(.when(active, Shortcut.generateReference))
             .disabled(generate == nil)
     }
 }

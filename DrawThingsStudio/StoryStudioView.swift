@@ -232,72 +232,77 @@ struct StoryStudioView: View {
 
     private func navigatorColumn(project: StoryProject) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Project header
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(project.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let style = project.artStyle, !style.isEmpty {
-                        Text(style)
-                            .font(.caption)
+            // Project header: name and art style get the column's full width, buttons below.
+            // (Side by side with the buttons, the text was squeezed to a letter per line whenever
+            // the split view narrowed the navigator.)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(project.name)
+                    .font(.headline)
+                    .lineLimit(2)
+                if let style = project.artStyle, !style.isEmpty {
+                    Text(style)
+                        .font(.caption)
+                        .foregroundColor(.neuTextSecondary)
+                        .lineLimit(3)
+                        .help(style)
+                }
+                HStack {
+                    Button(action: {
+                        viewModel.showingNewProjectSheet = true
+                    }) {
+                        Image(systemName: "plus.circle")
                             .foregroundColor(.neuTextSecondary)
                     }
-                }
-                Spacer()
-                Button(action: {
-                    viewModel.showingNewProjectSheet = true
-                }) {
-                    Image(systemName: "plus.circle")
-                        .foregroundColor(.neuTextSecondary)
-                }
-                .buttonStyle(NeumorphicIconButtonStyle())
-                .help("New project")
-                .accessibilityLabel("New project")
-                .accessibilityIdentifier("storyStudio_newProjectFromNav")
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("New project")
+                    .accessibilityLabel("New project")
+                    .accessibilityIdentifier("storyStudio_newProjectFromNav")
 
-                Button(action: { showingImportSheet = true }) {
-                    Image(systemName: "text.book.closed")
-                        .foregroundColor(.neuTextSecondary)
-                }
-                .buttonStyle(NeumorphicIconButtonStyle())
-                .help("New comic from story…")
-                .accessibilityLabel("New comic from story")
-                .accessibilityIdentifier("storyStudio.newComicFromStoryNav")
+                    Button(action: { showingImportSheet = true }) {
+                        Image(systemName: "text.book.closed")
+                            .foregroundColor(.neuTextSecondary)
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("New comic from story…")
+                    .accessibilityLabel("New comic from story")
+                    .accessibilityIdentifier("storyStudio.newComicFromStoryNav")
 
-                Button(action: {
-                    viewModel.showingProjectSettings = true
-                }) {
-                    Image(systemName: "gearshape")
-                        .foregroundColor(.neuTextSecondary)
-                }
-                .buttonStyle(NeumorphicIconButtonStyle())
-                .help("Project settings")
-                .accessibilityLabel("Project settings")
-                .accessibilityIdentifier("storyStudio_projectSettings")
+                    Button(action: {
+                        viewModel.showingProjectSettings = true
+                    }) {
+                        Image(systemName: "gearshape")
+                            .foregroundColor(.neuTextSecondary)
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("Project settings")
+                    .accessibilityLabel("Project settings")
+                    .accessibilityIdentifier("storyStudio_projectSettings")
 
-                Button(action: {
-                    viewModel.selectedProject = nil
-                    viewModel.selectedChapter = nil
-                    viewModel.selectedScene = nil
-                }) {
-                    Image(systemName: "xmark.circle")
-                        .foregroundColor(.neuTextSecondary)
-                }
-                .buttonStyle(NeumorphicIconButtonStyle())
-                .help("Close project")
-                .accessibilityLabel("Close project")
-                .accessibilityIdentifier("storyStudio_closeProject")
+                    Button(action: {
+                        viewModel.selectedProject = nil
+                        viewModel.selectedChapter = nil
+                        viewModel.selectedScene = nil
+                    }) {
+                        Image(systemName: "xmark.circle")
+                            .foregroundColor(.neuTextSecondary)
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("Close project")
+                    .accessibilityLabel("Close project")
+                    .accessibilityIdentifier("storyStudio_closeProject")
 
-                Button(action: { projectToDelete = viewModel.selectedProject }) {
-                    Image(systemName: "trash")
-                        .foregroundColor(.neuTextSecondary)
+                    Button(action: { projectToDelete = viewModel.selectedProject }) {
+                        Image(systemName: "trash")
+                            .foregroundColor(.neuTextSecondary)
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("Delete project")
+                    .accessibilityLabel("Delete project")
+                    .accessibilityIdentifier("storyStudio_deleteProject")
+                    Spacer()
                 }
-                .buttonStyle(NeumorphicIconButtonStyle())
-                .help("Delete project")
-                .accessibilityLabel("Delete project")
-                .accessibilityIdentifier("storyStudio_deleteProject")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
 
             modeSwitch

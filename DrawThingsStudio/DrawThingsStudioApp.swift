@@ -150,14 +150,12 @@ struct WorkflowCommands: Commands {
             Button("Move Up") {
                 viewModel?.moveSelectedUp()
             }
-            // ⌥⌘↑/↓ also step through panels, pages and characters elsewhere: bound only in StoryFlow.
-            .keyboardShortcut(.when(viewModel != nil, Shortcut.moveUp))
+            // ⌥⌘↑/↓: View menu's routed items (`SharedKey`), shared with other sections.
             .disabled(viewModel?.hasSelection != true)
 
             Button("Move Down") {
                 viewModel?.moveSelectedDown()
             }
-            .keyboardShortcut(.when(viewModel != nil, Shortcut.moveDown))
             .disabled(viewModel?.hasSelection != true)
         }
 
