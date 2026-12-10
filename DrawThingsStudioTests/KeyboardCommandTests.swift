@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import SwiftData
 @testable import DrawThingsStudio
 
@@ -145,5 +146,74 @@ final class KeyboardCommandTests: XCTestCase {
         XCTAssertEqual(CommandRouting.chapterForNewScene(in: vm)?.title, "C2")
         vm.selectedProject = nil
         XCTAssertNil(CommandRouting.chapterForNewScene(in: vm))
+    }
+
+    // MARK: - Phase 2: Story, Comic and Character menus
+
+    @MainActor
+    func testStoryCommandsFollowSectionProjectAndMode() throws {
+        let (vm, _, container) = try makeStory(scenesPerChapter: [1])
+        _ = container
+        XCTAssertEqual(CommandRouting.storyMode(in: .storyStudio, story: vm), .scenes)
+        vm.studioMode = .comic
+        XCTAssertEqual(CommandRouting.storyMode(in: .storyStudio, story: vm), .comic)
+        XCTAssertNil(CommandRouting.storyMode(in: .characterStudio, story: vm), "hidden Story Studio stays out")
+        XCTAssertNil(CommandRouting.storyMode(in: .storyStudio, story: nil))
+        vm.selectedProject = nil
+        XCTAssertNil(CommandRouting.storyMode(in: .storyStudio, story: vm), "no project, no Story commands")
+    }
+
+    func testSharedKeysAreBoundOnlyWhileActive() {
+        XCTAssertNil(KeyboardShortcut.when(false, .upArrow, [.option, .command]))
+        let bound = KeyboardShortcut.when(true, .upArrow, [.option, .command])
+        XCTAssertEqual(bound?.key, .upArrow)
+        XCTAssertEqual(bound?.modifiers, [.option, .command])
+    }
+
+    func testAdjacentCharacterIDStopsAtTheEnds() {
+        let ids = [UUID(), UUID(), UUID()]
+        XCTAssertEqual(CommandRouting.adjacentID(in: ids, from: ids[0], by: 1), ids[1])
+        XCTAssertEqual(CommandRouting.adjacentID(in: ids, from: ids[2], by: -1), ids[1])
+        XCTAssertNil(CommandRouting.adjacentID(in: ids, from: ids[2], by: 1))
+        XCTAssertNil(CommandRouting.adjacentID(in: ids, from: ids[0], by: -1))
+        XCTAssertEqual(CommandRouting.adjacentID(in: ids, from: nil, by: 1), ids[0])
+        XCTAssertNil(CommandRouting.adjacentID(in: ids, from: nil, by: -1))
+        XCTAssertEqual(CommandRouting.adjacentID(in: ids, from: UUID(), by: 1), ids[0], "filtered out → first")
+        XCTAssertNil(CommandRouting.adjacentID(in: [], from: nil, by: 1))
+    }
+
+    @MainActor
+    func testToggleApprovalMatchesTheContextMenu() throws {
+        let (vm, _, container) = try makeStory(scenesPerChapter: [1])
+        _ = container
+        let scene = try XCTUnwrap(vm.selectedScene)
+        XCTAssertFalse(vm.toggleApprovalOfSelectedVariant(), "no variant yet")
+
+        let context = try XCTUnwrap(scene.modelContext)
+        let variant = SceneVariant(prompt: "v", isSelected: true)
+        context.insert(variant)
+        variant.scene = scene
+        var changed: [UUID] = []
+        vm.onSceneChanged = { changed.append($0.id) }
+
+        XCTAssertTrue(vm.toggleApprovalOfSelectedVariant())
+        XCTAssertTrue(variant.isApproved)
+        XCTAssertTrue(scene.isApproved)
+        XCTAssertTrue(vm.toggleApprovalOfSelectedVariant())
+        XCTAssertFalse(variant.isApproved)
+        XCTAssertFalse(scene.isApproved)
+        XCTAssertEqual(changed, [scene.id, scene.id], "comic balloons hear about both changes")
+    }
+
+    @MainActor
+    func testGeneratePanelNeedsASceneAndNoRunningGeneration() throws {
+        let (vm, _, container) = try makeStory(scenesPerChapter: [1])
+        _ = container
+        XCTAssertTrue(vm.canGenerateSelectedScene)
+        vm.isGenerating = true
+        XCTAssertFalse(vm.canGenerateSelectedScene)
+        vm.isGenerating = false
+        vm.selectedScene = nil
+        XCTAssertFalse(vm.canGenerateSelectedScene)
     }
 }

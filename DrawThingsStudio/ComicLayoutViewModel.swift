@@ -63,6 +63,8 @@ final class ComicLayoutViewModel: ObservableObject {
     @Published var selectedPlacement: ComicPanelPlacement?
     @Published var selectedBalloon: ComicBalloon?
     @Published var isExporting = false
+    /// Set by Comic → Export (⌘E / ⇧⌘E); the layout view runs the export and clears it.
+    @Published var exportRequest: ExportFormat?
 
     /// Decoded panel images keyed by variant id (keeps the Canvas preview fast).
     private var imageCache: [UUID: CGImage] = [:]
@@ -189,6 +191,151 @@ final class ComicLayoutViewModel: ObservableObject {
 
     private func renumberPages(_ chapter: StoryChapter) {
         for (i, p) in chapter.sortedPages.enumerated() { p.sortOrder = i }
+    }
+
+    // MARK: - Keyboard
+
+    /// Something the page editor can select with Tab: a panel, or a balloon in it.
+    enum EditorElement: Equatable {
+        case panel(UUID)
+        case balloon(UUID)
+    }
+
+    /// The page `offset` steps from the selected one in reading order; nil past either end.
+    /// With no page selected, moving forward starts at the first page.
+    func adjacentPage(by offset: Int) -> ComicPage? {
+        guard let pages = chapter?.sortedPages, !pages.isEmpty else { return nil }
+        guard let current = selectedPage, let index = pages.firstIndex(where: { $0.id == current.id }) else {
+            return offset > 0 ? pages.first : nil
+        }
+        let target = index + offset
+        return pages.indices.contains(target) ? pages[target] : nil
+    }
+
+    /// Selects the page `offset` steps away and clears the panel selection. Returns false
+    /// (and changes nothing) past either end.
+    @discardableResult
+    func selectAdjacentPage(by offset: Int) -> Bool {
+        guard let page = adjacentPage(by: offset) else { return false }
+        selectedPage = page
+        clearPlacementSelection()
+        return true
+    }
+
+    /// The selected page's panels in slot order, each followed by its balloons in drawing order.
+    var editorElements: [EditorElement] {
+        guard let page = selectedPage else { return [] }
+        let slotCount = slotRects(for: page).count
+        return page.placements
+            .filter { $0.slotIndex >= 0 && $0.slotIndex < slotCount && scene(id: $0.sceneId) != nil }
+            .sorted { $0.slotIndex < $1.slotIndex }
+            .flatMap { p in
+                [EditorElement.panel(p.id)] + p.balloons.sorted { $0.sortOrder < $1.sortOrder }.map { .balloon($0.id) }
+            }
+    }
+
+    /// The selected balloon, else the selected panel.
+    var selectedElement: EditorElement? {
+        if let b = selectedBalloon { return .balloon(b.id) }
+        if let p = selectedPlacement { return .panel(p.id) }
+        return nil
+    }
+
+    /// Selects the next (or previous) panel or balloon on the page (Tab / ⇧Tab). With nothing
+    /// selected it starts at the first (or last). Past either end it clears the selection and
+    /// returns false, so Tab moves keyboard focus on instead of trapping it in the page.
+    @discardableResult
+    func selectNextElement(forward: Bool = true) -> Bool {
+        let elements = editorElements
+        guard !elements.isEmpty else { return false }
+        guard let current = selectedElement, let i = elements.firstIndex(of: current) else {
+            select(forward ? elements[0] : elements[elements.count - 1])
+            return true
+        }
+        let target = i + (forward ? 1 : -1)
+        guard elements.indices.contains(target) else {
+            clearPlacementSelection()
+            return false
+        }
+        select(elements[target])
+        return true
+    }
+
+    private func select(_ element: EditorElement) {
+        let placements = selectedPage?.placements ?? []
+        switch element {
+        case .panel(let id):
+            selectPlacement(placements.first { $0.id == id })
+            selectedBalloon = nil
+        case .balloon(let id):
+            guard let p = placements.first(where: { $0.balloons.contains { $0.id == id } }) else { return }
+            selectPlacement(p)
+            selectedBalloon = p.balloons.first { $0.id == id }
+        }
+    }
+
+    /// Moves the selected balloon, or pans the selected panel's crop, by `delta` page points
+    /// (arrow keys). Goes through `updateBalloon` / `updateCrop` like a drag, so the balloon
+    /// becomes `userEdited`. Returns false when nothing is selected.
+    @discardableResult
+    func nudgeSelection(by delta: CGSize) -> Bool {
+        guard let placement = selectedPlacement, let page = placement.page else { return false }
+        let slots = slotRects(for: page)
+        guard slots.indices.contains(placement.slotIndex) else { return false }
+        let slot = slots[placement.slotIndex]
+        if let b = selectedBalloon {
+            guard slot.width > 0, slot.height > 0 else { return false }
+            let start = drawnFrame(for: b) ?? storedFrame(b)
+            let token = beginBalloonGesture(b)
+            let frame = CGRect(x: min(max(start.minX + delta.width / slot.width, 0), 1 - start.width),
+                               y: min(max(start.minY + delta.height / slot.height, 0), 1 - start.height),
+                               width: start.width, height: start.height)
+            updateBalloon(b, frame: frame, tail: nil, text: nil)
+            endBalloonGesture(token)
+        } else {
+            let start = CGPoint(x: placement.cropOffsetX, y: placement.cropOffsetY)
+            updateCrop(placement, offset: pannedOffset(placement, from: start, delta: delta, slot: slot))
+        }
+        return true
+    }
+
+    /// Multiplies the selected panel's crop zoom by `factor` (⌘+ / ⌘−). False without a selected panel.
+    @discardableResult
+    func zoomSelectedPanel(by factor: Double) -> Bool {
+        guard let placement = selectedPlacement else { return false }
+        updateCrop(placement, zoom: placement.cropZoom * factor)
+        return true
+    }
+
+    /// Resets the selected panel's crop to fit, centred (⌘0). False without a selected panel.
+    @discardableResult
+    func resetSelectedPanelCrop() -> Bool {
+        guard let placement = selectedPlacement else { return false }
+        updateCrop(placement, zoom: 1, offset: .zero)
+        return true
+    }
+
+    /// Adds a speech balloon to the selected panel and selects it (B). Nil without a selected panel.
+    @discardableResult
+    func addBalloonToSelectedPanel() -> ComicBalloon? {
+        guard let placement = selectedPlacement else { return nil }
+        return addBalloon(to: placement)
+    }
+
+    /// Deletes the selected balloon (⌫). False when no balloon is selected.
+    @discardableResult
+    func deleteSelectedBalloon() -> Bool {
+        guard let b = selectedBalloon else { return false }
+        deleteBalloon(b)
+        return true
+    }
+
+    /// Clears the panel and balloon selection (Esc). False when nothing was selected.
+    @discardableResult
+    func deselectElement() -> Bool {
+        guard selectedPlacement != nil || selectedBalloon != nil else { return false }
+        clearPlacementSelection()
+        return true
     }
 
     // MARK: - Auto-layout

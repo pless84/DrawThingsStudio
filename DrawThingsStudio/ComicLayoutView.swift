@@ -43,6 +43,14 @@ struct ComicLayoutView: View {
             exportCheckTask = nil
             isPreparingExport = false
         }
+        .focusedSceneObject(vm)
+        .onChange(of: vm.exportRequest) { _, format in
+            // Comic → Export PDF/CBZ (⌘E / ⇧⌘E), with the scope chosen in the inspector.
+            guard let format else { return }
+            vm.exportRequest = nil
+            guard !vm.isExporting, !isPreparingExport, vm.canExport(scope: scope) else { return }
+            runExport(format)
+        }
         .alert("Export failed", isPresented: Binding(
             get: { exportError != nil },
             set: { if !$0 { exportError = nil } }

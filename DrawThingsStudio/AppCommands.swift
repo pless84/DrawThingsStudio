@@ -94,6 +94,20 @@ enum CommandRouting {
         section == .workflow
     }
 
+    /// Which Story Studio commands apply: the open mode while Story Studio shows a project, else nil.
+    static func storyMode(in section: SidebarItem?, story: StoryStudioViewModel?) -> StoryStudioViewModel.StudioMode? {
+        guard section == .storyStudio, let story, story.selectedProject != nil else { return nil }
+        return story.studioMode
+    }
+
+    /// The id `offset` places from `current` in `ids`; nil past either end. With no current id
+    /// (or one not in the list), moving forward starts at the first.
+    static func adjacentID(in ids: [UUID], from current: UUID?, by offset: Int) -> UUID? {
+        guard let current, let index = ids.firstIndex(of: current) else { return offset > 0 ? ids.first : nil }
+        let target = index + offset
+        return ids.indices.contains(target) ? ids[target] : nil
+    }
+
     /// The chapter a new scene goes into: the selected one, else the project's last chapter.
     static func chapterForNewScene(in viewModel: StoryStudioViewModel) -> StoryChapter? {
         viewModel.selectedChapter ?? viewModel.selectedProject?.sortedChapters.last
@@ -105,11 +119,14 @@ enum CommandRouting {
 /// Actions a section publishes for the menu bar while it is on screen.
 struct CharacterStudioActions {
     let newCharacter: () -> Void
+    /// Selects the character `offset` rows away in the list; nil when there is none.
+    let adjacentCharacter: (Int) -> (() -> Void)?
+    /// Generates the selected character's reference image; nil when it can't start now.
+    let generateReference: (() -> Void)?
 }
 
 struct FocusedActiveSectionKey: FocusedValueKey { typealias Value = SidebarItem }
 struct FocusedSidebarSelectionKey: FocusedValueKey { typealias Value = Binding<SidebarItem?> }
-struct FocusedStoryStudioKey: FocusedValueKey { typealias Value = StoryStudioViewModel }
 struct FocusedCharacterStudioKey: FocusedValueKey { typealias Value = CharacterStudioActions }
 
 extension FocusedValues {
@@ -120,10 +137,6 @@ extension FocusedValues {
     var sidebarSelection: Binding<SidebarItem?>? {
         get { self[FocusedSidebarSelectionKey.self] }
         set { self[FocusedSidebarSelectionKey.self] = newValue }
-    }
-    var storyStudioViewModel: StoryStudioViewModel? {
-        get { self[FocusedStoryStudioKey.self] }
-        set { self[FocusedStoryStudioKey.self] = newValue }
     }
     var characterStudioActions: CharacterStudioActions? {
         get { self[FocusedCharacterStudioKey.self] }
@@ -153,7 +166,7 @@ struct NavigationCommands: Commands {
 struct FileCommands: Commands {
     @FocusedValue(\.activeSection) private var section
     @FocusedValue(\.workflowViewModel) private var workflow
-    @FocusedValue(\.storyStudioViewModel) private var story
+    @FocusedObject private var story: StoryStudioViewModel?
     @FocusedValue(\.characterStudioActions) private var characterStudio
 
     var body: some Commands {
@@ -208,5 +221,140 @@ struct FileCommands: Commands {
         case nil:
             break
         }
+    }
+}
+
+// MARK: - Shared key equivalents
+
+extension KeyboardShortcut {
+    /// The shortcut while `active`, else none. Several menu items share keys (⌥⌘↑ is Move Up in
+    /// StoryFlow, Previous Panel in Story Studio, Previous Page in Comic, Previous Character in
+    /// Character Studio), so only the open section's item holds the key equivalent.
+    static func when(_ active: Bool, _ key: KeyEquivalent, _ modifiers: EventModifiers = .command) -> KeyboardShortcut? {
+        active ? KeyboardShortcut(key, modifiers: modifiers) : nil
+    }
+}
+
+// MARK: - Story, Comic and Character menus
+
+struct StoryCommands: Commands {
+    @FocusedValue(\.activeSection) private var section
+    @FocusedObject private var story: StoryStudioViewModel?
+    @FocusedObject private var comic: ComicLayoutViewModel?
+    @FocusedValue(\.characterStudioActions) private var characters
+
+    var body: some Commands {
+        CommandMenu("Story") { storyItems }
+        CommandMenu("Comic") { comicItems }
+        CommandMenu("Character") { characterItems }
+    }
+
+    private var mode: StoryStudioViewModel.StudioMode? { CommandRouting.storyMode(in: section, story: story) }
+
+    @ViewBuilder private var storyItems: some View {
+        let scenes = mode == .scenes
+        let generating = story?.isGenerating ?? false
+        Button("Previous Panel") { story?.selectAdjacentScene(by: -1) }
+            .keyboardShortcut(.when(scenes, .upArrow, [.option, .command]))
+            .disabled(!scenes || story?.adjacentScene(by: -1) == nil)
+        Button("Next Panel") { story?.selectAdjacentScene(by: 1) }
+            .keyboardShortcut(.when(scenes, .downArrow, [.option, .command]))
+            .disabled(!scenes || story?.adjacentScene(by: 1) == nil)
+
+        Divider()
+
+        Button("Generate Panel") { story?.generateScene() }
+            .keyboardShortcut(.when(scenes, .return))
+            .disabled(!scenes || !(story?.canGenerateSelectedScene ?? false))
+        Button("Generate Chapter") {
+            if let chapter = story?.selectedChapter { story?.generateChapter(chapter) }
+        }
+        .keyboardShortcut(.when(scenes, .return, [.command, .shift]))
+        .disabled(!scenes || story?.selectedChapter == nil || generating)
+        Button("Cancel Generation") { story?.cancelGeneration() }
+            .keyboardShortcut(.when(mode != nil && generating, ".", .command))
+            .disabled(mode == nil || !generating)
+
+        Divider()
+
+        Button("Previous Variant") { story?.selectAdjacentVariant(by: -1) }
+            .keyboardShortcut(.when(scenes, .leftArrow, [.option, .command]))
+            .disabled(!scenes || story?.adjacentVariant(by: -1) == nil)
+        Button("Next Variant") { story?.selectAdjacentVariant(by: 1) }
+            .keyboardShortcut(.when(scenes, .rightArrow, [.option, .command]))
+            .disabled(!scenes || story?.adjacentVariant(by: 1) == nil)
+        let variant = story?.selectedScene?.selectedVariant
+        Button(variant?.isApproved == true ? "Unapprove Variant" : "Approve Variant") {
+            story?.toggleApprovalOfSelectedVariant()
+        }
+        .keyboardShortcut(.when(scenes, "a", [.command, .shift]))
+        .disabled(!scenes || variant == nil)
+
+        Divider()
+
+        Button(mode == .comic ? "Show Scenes" : "Show Comic Layout") {
+            guard let story else { return }
+            story.studioMode = story.studioMode == .comic ? .scenes : .comic
+        }
+        .keyboardShortcut(.when(mode != nil, "m", [.command, .shift]))
+        .disabled(mode == nil)
+    }
+
+    @ViewBuilder private var comicItems: some View {
+        let active = mode == .comic && comic != nil
+        let hasPanel = active && comic?.selectedPlacement != nil
+        let canExport = active && !(comic?.isExporting ?? true) && (comic?.canExport(scope: .chapter) ?? false)
+        Button("Previous Page") { comic?.selectAdjacentPage(by: -1) }
+            .keyboardShortcut(.when(active, .upArrow, [.option, .command]))
+            .disabled(!active || comic?.adjacentPage(by: -1) == nil)
+        Button("Next Page") { comic?.selectAdjacentPage(by: 1) }
+            .keyboardShortcut(.when(active, .downArrow, [.option, .command]))
+            .disabled(!active || comic?.adjacentPage(by: 1) == nil)
+
+        Divider()
+
+        Button("Auto-Layout Chapter") { comic?.autoLayoutChapter() }
+            .keyboardShortcut(.when(active, "l", [.command, .shift]))
+            .disabled(!active || comic?.chapter == nil)
+
+        Divider()
+
+        Button("Zoom In Panel") { comic?.zoomSelectedPanel(by: 1.1) }
+            .keyboardShortcut(.when(active, "=", .command))
+            .disabled(!hasPanel)
+        Button("Zoom Out Panel") { comic?.zoomSelectedPanel(by: 1 / 1.1) }
+            .keyboardShortcut(.when(active, "-", .command))
+            .disabled(!hasPanel)
+        Button("Reset Panel Crop") { comic?.resetSelectedPanelCrop() }
+            .keyboardShortcut(.when(active, "0", .command))
+            .disabled(!hasPanel)
+
+        Divider()
+
+        Button("Export PDF…") { comic?.exportRequest = .pdf }
+            .keyboardShortcut(.when(active, "e", .command))
+            .disabled(!canExport)
+        Button("Export CBZ…") { comic?.exportRequest = .cbz }
+            .keyboardShortcut(.when(active, "e", [.command, .shift]))
+            .disabled(!canExport)
+    }
+
+    @ViewBuilder private var characterItems: some View {
+        let active = section == .characterStudio && characters != nil
+        let previous = active ? characters?.adjacentCharacter(-1) : nil
+        let next = active ? characters?.adjacentCharacter(1) : nil
+        let generate = active ? characters?.generateReference : nil
+        Button("Previous Character") { previous?() }
+            .keyboardShortcut(.when(active, .upArrow, [.option, .command]))
+            .disabled(previous == nil)
+        Button("Next Character") { next?() }
+            .keyboardShortcut(.when(active, .downArrow, [.option, .command]))
+            .disabled(next == nil)
+
+        Divider()
+
+        Button("Generate Reference Image") { generate?() }
+            .keyboardShortcut(.when(active, .return))
+            .disabled(generate == nil)
     }
 }

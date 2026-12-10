@@ -112,6 +112,9 @@ struct ComicPageEditorView: View {
     private static let pageSpace = "comicPage"
     @State private var dropTargetSlot: Int?
     @State private var scrollZoom = ComicScrollZoomMonitor()
+    /// The page has keyboard focus: Tab cycles panels and balloons, arrows nudge (⇧ for 10 pt),
+    /// Return edits a balloon's text, Esc deselects, ⌫ deletes a balloon, B adds one.
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         GeometryReader { geo in
@@ -145,6 +148,7 @@ struct ComicPageEditorView: View {
                 }
             }
             .frame(width: pageSize.width * s, height: pageSize.height * s)
+            .simultaneousGesture(TapGesture().onEnded { isFocused = true })
             .coordinateSpace(.named(Self.pageSpace))
             .clipped()
             .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
@@ -166,7 +170,37 @@ struct ComicPageEditorView: View {
         .sheet(item: $editingBalloon) { balloon in
             balloonTextSheet(balloon)
         }
+        .focusable()
+        .focused($isFocused)
+        .onKeyPress(phases: [.down, .repeat]) { press in handleKey(press) }
         .accessibilityIdentifier("comic.pageEditor")
+    }
+
+    // MARK: Keyboard
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        // ⌘ and ⌥ combinations belong to the menus.
+        guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
+        let step: CGFloat = press.modifiers.contains(.shift) ? 10 : 1
+        switch press.key {
+        case .tab:
+            return vm.selectNextElement(forward: !press.modifiers.contains(.shift)) ? .handled : .ignored
+        case KeyEquivalent("\u{19}"):  // ⇧Tab arrives as back-tab
+            return vm.selectNextElement(forward: false) ? .handled : .ignored
+        case .leftArrow: return vm.nudgeSelection(by: CGSize(width: -step, height: 0)) ? .handled : .ignored
+        case .rightArrow: return vm.nudgeSelection(by: CGSize(width: step, height: 0)) ? .handled : .ignored
+        case .upArrow: return vm.nudgeSelection(by: CGSize(width: 0, height: -step)) ? .handled : .ignored
+        case .downArrow: return vm.nudgeSelection(by: CGSize(width: 0, height: step)) ? .handled : .ignored
+        case .escape: return vm.deselectElement() ? .handled : .ignored
+        case .delete, .deleteForward: return vm.deleteSelectedBalloon() ? .handled : .ignored
+        case .return:
+            guard let b = vm.selectedBalloon, let placement = b.placement else { return .ignored }
+            beginEditing(b, placement: placement)
+            return .handled
+        default:
+            guard press.characters.lowercased() == "b", press.phase == .down else { return .ignored }
+            return vm.addBalloonToSelectedPanel() != nil ? .handled : .ignored
+        }
     }
 
     // MARK: Slots

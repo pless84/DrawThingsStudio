@@ -145,7 +145,7 @@ struct ContentView: View {
             }
         }
         .focusedSceneValue(\.workflowViewModel, workflowViewModel)
-        .focusedSceneValue(\.storyStudioViewModel, storyStudioViewModel)
+        .focusedSceneObject(storyStudioViewModel)
         .focusedSceneValue(\.activeSection, selectedItem ?? .imageInspector)
         .focusedSceneValue(\.sidebarSelection, $selectedItem)
         .background { BackupCoordinator() }

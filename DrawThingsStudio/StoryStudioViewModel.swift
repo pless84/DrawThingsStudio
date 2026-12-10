@@ -21,6 +21,10 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Selection State
 
+    /// Story Studio's centre and right columns: scene editing, or the comic page layout.
+    enum StudioMode { case scenes, comic }
+    @Published var studioMode: StudioMode = .scenes
+
     // Changing the selected project, chapter or scene clears the neutral `statusMessage`
     // (it describes the previous selection); re-selecting the same item keeps it.
     @Published var selectedProject: StoryProject? {
@@ -377,6 +381,20 @@ final class StoryStudioViewModel: ObservableObject {
         guard let variant = adjacentVariant(by: offset) else { return false }
         selectVariant(variant)
         return true
+    }
+
+    /// Approves the selected scene's selected variant, or unapproves it if it is approved (⇧⌘A).
+    /// Returns false when there is no selected variant.
+    @discardableResult
+    func toggleApprovalOfSelectedVariant() -> Bool {
+        guard let variant = selectedScene?.selectedVariant else { return false }
+        if variant.isApproved { unapproveVariant(variant) } else { approveVariant(variant) }
+        return true
+    }
+
+    /// Generate Panel (⌘↩) is available: a scene and a project are selected and nothing is running.
+    var canGenerateSelectedScene: Bool {
+        selectedScene != nil && selectedProject != nil && !isGenerating
     }
 
     // MARK: - Character Management
