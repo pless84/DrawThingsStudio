@@ -34,28 +34,19 @@ struct ContentView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
 
-                sidebarButton("Image Inspector", icon: "doc.text.magnifyingglass", item: .imageInspector)
-                sidebarButton("StoryFlow", icon: "hammer", item: .workflow)
-                sidebarButton("Generate Image", icon: "photo.badge.plus", item: .generateImage)
-                sidebarButton("Story Studio", icon: "book.pages", item: .storyStudio)
-                sidebarButton("Character Studio", icon: "person.crop.rectangle.stack", item: .characterStudio)
+                ForEach(SidebarItem.createItems) { sidebarButton($0) }
 
                 NeuSectionHeader("Library", icon: "books.vertical")
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
 
-                sidebarButton("DT Projects", icon: "cylinder.split.1x2", item: .projectBrowser)
-                sidebarButton("Image Browser", icon: "photo.stack", item: .imageBrowser)
-                sidebarButton("Saved Pipelines", icon: "list.number.reverse", item: .savedPipelines)
-                sidebarButton("Saved Workflows", icon: "folder", item: .library)
-                sidebarButton("Templates", icon: "doc.on.doc", item: .templates)
-                sidebarButton("Story Projects", icon: "book.closed", item: .storyProjects)
+                ForEach(SidebarItem.libraryItems) { sidebarButton($0) }
 
                 NeuSectionHeader("Settings", icon: "gearshape")
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
 
-                sidebarButton("Preferences", icon: "gearshape", item: .settings)
+                sidebarButton(.settings)
 
                 Spacer()
             }
@@ -154,6 +145,9 @@ struct ContentView: View {
             }
         }
         .focusedSceneValue(\.workflowViewModel, workflowViewModel)
+        .focusedSceneValue(\.storyStudioViewModel, storyStudioViewModel)
+        .focusedSceneValue(\.activeSection, selectedItem ?? .imageInspector)
+        .focusedSceneValue(\.sidebarSelection, $selectedItem)
         .background { BackupCoordinator() }
         .task {
             // Centralised asset loading: fetch Draw Things assets and the cloud model catalog
@@ -268,8 +262,10 @@ struct ContentView: View {
         }
     }
 
-    private func sidebarButton(_ title: String, icon: String, item: SidebarItem) -> some View {
-        Button(action: {
+    private func sidebarButton(_ item: SidebarItem) -> some View {
+        let title = item.title
+        let icon = item.icon
+        return Button(action: {
             withAnimation(.spring(response: 0.18, dampingFraction: 0.8)) {
                 selectedItem = item
             }
@@ -291,6 +287,7 @@ struct ContentView: View {
         .accessibilityIdentifier("sidebar_\(item.rawValue)")
         .accessibilityLabel(title)
         .accessibilityHint("Switch to \(title)")
+        .help(item.goToDigit.map { "\(title) (⌘\($0))" } ?? title)
         .accessibilityAddTraits(selectedItem == item ? .isSelected : [])
     }
 }

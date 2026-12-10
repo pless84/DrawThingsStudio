@@ -98,29 +98,25 @@ struct SceneEditorView: View {
                 let scenes = chapter.sortedScenes
                 let currentIndex = scenes.firstIndex(where: { $0.id == scene.id })
 
-                Button(action: {
-                    if let idx = currentIndex, idx > 0 {
-                        viewModel.selectScene(scenes[idx - 1])
-                    }
-                }) {
+                Button(action: { viewModel.selectAdjacentScene(by: -1) }) {
                     Image(systemName: "chevron.left")
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
-                .disabled(currentIndex == nil || currentIndex == 0)
+                .disabled(viewModel.adjacentScene(by: -1) == nil)
+                .help("Previous panel")
+                .accessibilityLabel("Previous panel")
 
                 Text("\((currentIndex ?? 0) + 1)/\(scenes.count)")
                     .font(.caption)
                     .foregroundColor(.neuTextSecondary)
 
-                Button(action: {
-                    if let idx = currentIndex, idx < scenes.count - 1 {
-                        viewModel.selectScene(scenes[idx + 1])
-                    }
-                }) {
+                Button(action: { viewModel.selectAdjacentScene(by: 1) }) {
                     Image(systemName: "chevron.right")
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
-                .disabled(currentIndex == nil || currentIndex == (scenes.count - 1))
+                .disabled(viewModel.adjacentScene(by: 1) == nil)
+                .help("Next panel")
+                .accessibilityLabel("Next panel")
             }
         }
         .padding(16)

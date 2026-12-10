@@ -333,6 +333,52 @@ final class StoryStudioViewModel: ObservableObject {
         updateAssembledPrompt()
     }
 
+    // MARK: - Keyboard Navigation
+
+    /// The project's scenes in reading order: chapters in order, then scenes in order.
+    var orderedScenes: [StoryScene] {
+        selectedProject?.sortedChapters.flatMap(\.sortedScenes) ?? []
+    }
+
+    /// The scene `offset` steps from the selected one, across chapters; nil past either end.
+    /// With no scene selected, moving forward starts at the first scene.
+    func adjacentScene(by offset: Int) -> StoryScene? {
+        let scenes = orderedScenes
+        guard let current = selectedScene,
+              let index = scenes.firstIndex(where: { $0.id == current.id }) else {
+            return offset > 0 ? scenes.first : nil
+        }
+        let target = index + offset
+        return scenes.indices.contains(target) ? scenes[target] : nil
+    }
+
+    /// Selects the scene `offset` steps away. Returns false (and changes nothing) past either end.
+    @discardableResult
+    func selectAdjacentScene(by offset: Int) -> Bool {
+        guard let scene = adjacentScene(by: offset) else { return false }
+        selectScene(scene)
+        return true
+    }
+
+    /// The selected scene's variant `offset` steps from the selected one, in generation order;
+    /// nil past either end. With no variant selected, moving forward starts at the first.
+    func adjacentVariant(by offset: Int) -> SceneVariant? {
+        guard let variants = selectedScene?.sortedVariants, !variants.isEmpty else { return nil }
+        guard let index = variants.firstIndex(where: { $0.isSelected }) else {
+            return offset > 0 ? variants.first : nil
+        }
+        let target = index + offset
+        return variants.indices.contains(target) ? variants[target] : nil
+    }
+
+    /// Selects the variant `offset` steps away. Returns false (and changes nothing) past either end.
+    @discardableResult
+    func selectAdjacentVariant(by offset: Int) -> Bool {
+        guard let variant = adjacentVariant(by: offset) else { return false }
+        selectVariant(variant)
+        return true
+    }
+
     // MARK: - Character Management
 
     func addCharacter(name: String, promptFragment: String) {

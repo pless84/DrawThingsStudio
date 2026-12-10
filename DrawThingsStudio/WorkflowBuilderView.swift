@@ -347,6 +347,8 @@ struct InstructionListView: View {
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
+                // Delete key (and Edit → Delete) while the list has focus.
+                .onDeleteCommand { viewModel.deleteSelectedInstruction() }
                 .animation(.spring(duration: 0.25, bounce: 0.1), value: viewModel.instructions.map(\.id))
             }
 

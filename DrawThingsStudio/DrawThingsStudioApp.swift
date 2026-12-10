@@ -94,6 +94,9 @@ struct DrawThingsStudioApp: App {
         }
         .modelContainer(sharedModelContainer)
         .commands {
+            SidebarCommands()
+            NavigationCommands()
+            FileCommands()
             WorkflowCommands()
         }
 
@@ -107,44 +110,26 @@ struct DrawThingsStudioApp: App {
 
 // MARK: - Workflow Commands
 
+/// Edit and Workflow menu items for StoryFlow. New/Open/Save are in `FileCommands`.
 struct WorkflowCommands: Commands {
-    @FocusedValue(\.workflowViewModel) var viewModel
+    @FocusedValue(\.workflowViewModel) private var focusedViewModel
+    @FocusedValue(\.activeSection) private var section
+
+    /// The workflow view model, only while StoryFlow is the open section.
+    private var viewModel: WorkflowBuilderViewModel? {
+        CommandRouting.workflowCommandsEnabled(in: section) ? focusedViewModel : nil
+    }
 
     var body: some Commands {
-        // File menu
-        CommandGroup(replacing: .newItem) {
-            Button("New Workflow") {
-                viewModel?.clearAllInstructions()
-                viewModel?.workflowName = "Untitled Workflow"
-            }
-            .keyboardShortcut("n", modifiers: .command)
-
-            Button("Open Workflow...") {
-                Task {
-                    await viewModel?.importWithOpenPanel()
-                }
-            }
-            .keyboardShortcut("o", modifiers: .command)
-
-            Divider()
-
-            Button("Save Workflow...") {
-                Task {
-                    await viewModel?.exportWithSavePanel()
-                }
-            }
-            .keyboardShortcut("s", modifiers: .command)
-            .disabled(viewModel?.instructions.isEmpty ?? true)
-        }
-
         // Edit menu additions
         CommandGroup(after: .pasteboard) {
             Divider()
 
+            // No key equivalent: a menu shortcut would also fire while typing in an
+            // instruction's editor. The Delete key works on the focused list (onDeleteCommand).
             Button("Delete Instruction") {
                 viewModel?.deleteSelectedInstruction()
             }
-            .keyboardShortcut(.delete, modifiers: [])
             .disabled(viewModel?.hasSelection != true)
 
             Button("Duplicate Instruction") {
@@ -201,6 +186,7 @@ struct WorkflowCommands: Commands {
                 Button("Load Canvas") { viewModel?.addInstruction(.canvasLoad("")) }
                 Button("Save Canvas") { viewModel?.addInstruction(.canvasSave("output.png")) }
             }
+            .disabled(viewModel == nil)
 
             Divider()
 
