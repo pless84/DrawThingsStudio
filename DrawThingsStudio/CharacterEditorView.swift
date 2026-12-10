@@ -15,6 +15,7 @@ struct CharacterEditorView: View {
     var styleProject: StoryProject? = nil
     /// Shown inside Character Studio instead of as a sheet: no Done button, flexible size.
     var isEmbedded = false
+    @FocusState private var nameFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
     @State private var showingAppearanceEditor = false
@@ -89,6 +90,9 @@ struct CharacterEditorView: View {
                             .foregroundColor(.neuTextSecondary)
                         TextField("Character name", text: $character.name)
                             .textFieldStyle(.roundedBorder)
+                            .focused($nameFocused)
+                            // As a sheet only: in Character Studio it would take focus from the list.
+                            .onAppear { if !isEmbedded { focusSoon($nameFocused) } }
                             .accessibilityIdentifier("characterEditor_name")
                     }
 
@@ -517,6 +521,7 @@ struct CharacterEditorView: View {
 struct AppearanceEditorSheet: View {
     @Bindable var appearance: CharacterAppearance
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         VStack(spacing: 20) {
@@ -537,6 +542,8 @@ struct AppearanceEditorSheet: View {
                         .foregroundColor(.neuTextSecondary)
                     TextField("Winter Outfit, Battle-Scarred...", text: $appearance.name)
                         .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .onAppear { focusSoon($nameFocused) }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {

@@ -89,6 +89,41 @@ struct NeumorphicInset: ViewModifier {
     }
 }
 
+// MARK: - Keyboard Focus Ring
+
+/// Ring shown while a button has keyboard focus (System Settings → Keyboard → Keyboard
+/// navigation). Custom button styles get no system focus ring, so the neumorphic styles draw
+/// this one, in the system's focus colour. Mouse clicks don't focus buttons, so it never shows
+/// for mouse use.
+struct NeuKeyboardFocusRing: ViewModifier {
+    var cornerRadius: CGFloat
+    @Environment(\.isFocused) private var isFocused
+
+    func body(content: Content) -> some View {
+        content.overlay(
+            RoundedRectangle(cornerRadius: cornerRadius + 3, style: .continuous)
+                .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2.5)
+                .padding(-3)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+        )
+    }
+}
+
+extension View {
+    /// See `NeuKeyboardFocusRing`.
+    func neuKeyboardFocusRing(cornerRadius: CGFloat) -> some View {
+        modifier(NeuKeyboardFocusRing(cornerRadius: cornerRadius))
+    }
+}
+
+/// Gives a sheet's first field keyboard focus once the sheet is on screen (setting it during
+/// `onAppear` itself is too early for a sheet on macOS).
+@MainActor
+func focusSoon(_ focus: FocusState<Bool>.Binding) {
+    DispatchQueue.main.async { focus.wrappedValue = true }
+}
+
 // MARK: - Neumorphic Button Style
 
 struct NeumorphicButtonStyle: ButtonStyle {
@@ -120,6 +155,7 @@ struct NeumorphicButtonStyle: ButtonStyle {
                     )
             )
             .foregroundColor(isProminent ? .white : .primary)
+            .neuKeyboardFocusRing(cornerRadius: 14)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
     }
@@ -144,6 +180,7 @@ struct NeumorphicPlainButtonStyle: ButtonStyle {
                                 : Color.clear
                     )
             )
+            .neuKeyboardFocusRing(cornerRadius: 8)
             .scaleEffect(configuration.isPressed ? 0.95 : isHovered ? 1.02 : 1.0)
             .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
             .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
@@ -171,6 +208,7 @@ struct NeumorphicIconButtonStyle: ButtonStyle {
                                 : Color.clear
                     )
             )
+            .neuKeyboardFocusRing(cornerRadius: 6)
             .scaleEffect(configuration.isPressed ? 0.92 : isHovered ? 1.05 : 1.0)
             .animation(.spring(response: 0.15, dampingFraction: 0.6), value: configuration.isPressed)
             .animation(.spring(response: 0.15, dampingFraction: 0.6), value: isHovered)

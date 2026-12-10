@@ -20,6 +20,8 @@ struct CharacterStudioView: View {
     @State private var searchText = ""
     @State private var characterToDelete: StoryCharacter?
     @State private var addedMessage: String?
+    /// The character list has keyboard focus (↑/↓ move between characters).
+    @FocusState private var listFocused: Bool
     @AppStorage("dts.characterStudioStyleProjectID") private var styleProjectID = ""
 
     var body: some View {
@@ -116,6 +118,16 @@ struct CharacterStudioView: View {
                     }
                     .padding(.horizontal, 8)
                 }
+                .focusable()
+                .focused($listFocused)
+                .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                    guard press.modifiers.isEmpty else { return .ignored }
+                    let ids = filteredCharacters.map(\.id)
+                    if let id = CommandRouting.adjacentID(in: ids, from: selectedID, by: press.key == .upArrow ? -1 : 1) {
+                        selectedID = id
+                    }
+                    return .handled
+                }
             }
         }
     }
@@ -145,7 +157,7 @@ struct CharacterStudioView: View {
         .background(selectedID == character.id ? Color.neuAccent.opacity(0.15) : Color.clear)
         .cornerRadius(6)
         .contentShape(Rectangle())
-        .onTapGesture { selectedID = character.id }
+        .onTapGesture { selectedID = character.id; listFocused = true }
         .contextMenu {
             Button("Delete…", role: .destructive) { characterToDelete = character }
         }

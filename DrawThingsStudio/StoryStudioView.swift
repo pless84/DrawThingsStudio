@@ -21,6 +21,9 @@ struct StoryStudioView: View {
     @State private var characterToUpdate: StoryCharacter?
     /// The variant strip has keyboard focus (←/→ select, Space approves, ⌘⌫ deletes).
     @FocusState private var variantStripFocused: Bool
+    /// The chapters list has keyboard focus (↑/↓ move between panels, across chapters).
+    @FocusState private var panelListFocused: Bool
+    @State private var newChapterTitle = ""
 
     typealias StudioMode = StoryStudioViewModel.StudioMode
 
@@ -358,11 +361,15 @@ struct StoryStudioView: View {
             HStack {
                 NeuSectionHeader("Chapters", icon: "book")
                 Spacer()
-                Button(action: { viewModel.showingNewChapterSheet = true }) {
+                Button(action: {
+                    newChapterTitle = ""
+                    viewModel.showingNewChapterSheet = true
+                }) {
                     Image(systemName: "plus")
                         .font(.caption)
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
+                .help("New chapter (⇧⌘N)")
                 .accessibilityIdentifier("storyStudio_addChapter")
             }
             .padding(.horizontal, 12)
@@ -408,12 +415,19 @@ struct StoryStudioView: View {
                     }
                 }
             }
+            .focusable()
+            .focused($panelListFocused)
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                viewModel.selectAdjacentScene(by: press.key == .upArrow ? -1 : 1)
+                return .handled
+            }
         }
         .alert("New Chapter", isPresented: $viewModel.showingNewChapterSheet) {
-            TextField("Chapter title", text: .constant(""))
+            TextField("Chapter title", text: $newChapterTitle)
             Button("Cancel", role: .cancel) {}
             Button("Add") {
-                viewModel.addChapter(title: "New Chapter")
+                viewModel.addChapter(title: StoryStudioViewModel.chapterTitle(newChapterTitle, existing: project.chapters.count))
             }
         }
     }
@@ -447,6 +461,7 @@ struct StoryStudioView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             viewModel.selectScene(scene)
+            panelListFocused = true
         }
         .contextMenu {
             Button("Delete Scene", role: .destructive) {
@@ -962,6 +977,7 @@ struct NewProjectSheet: View {
     @State private var description = ""
     @State private var genre = ""
     @State private var artStyle = ""
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         VStack(spacing: 20) {
@@ -975,6 +991,9 @@ struct NewProjectSheet: View {
                         .font(.headline)
                     TextField("My Story", text: $name)
                         .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .onAppear { focusSoon($nameFocused) }
+                        .onAppear { focusSoon($nameFocused) }
                         .accessibilityIdentifier("newProject_name")
                 }
 
@@ -1032,6 +1051,7 @@ struct SettingEditorSheet: View {
     @Bindable var setting: StorySetting
     @ObservedObject var viewModel: StoryStudioViewModel
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         VStack(spacing: 20) {
@@ -1045,6 +1065,7 @@ struct SettingEditorSheet: View {
                         .font(.headline)
                     TextField("Setting name", text: $setting.name)
                         .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
                 }
 
                 VStack(alignment: .leading, spacing: 6) {

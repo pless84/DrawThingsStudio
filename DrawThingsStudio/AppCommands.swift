@@ -177,7 +177,8 @@ struct FileCommands: Commands {
                 .disabled(!canPerform(newItem))
 
             Button("New Chapter") {
-                story?.addChapter(title: "New Chapter")
+                guard let story, let project = story.selectedProject else { return }
+                story.addChapter(title: StoryStudioViewModel.chapterTitle("", existing: project.chapters.count))
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
             .disabled(section != .storyStudio || story?.selectedProject == nil)

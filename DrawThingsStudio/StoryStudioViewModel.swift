@@ -266,6 +266,12 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Chapter Management
 
+    /// The title for a new chapter: what the user typed, trimmed, else "Chapter <n>".
+    static func chapterTitle(_ typed: String, existing count: Int) -> String {
+        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Chapter \(count + 1)" : trimmed
+    }
+
     func addChapter(title: String) {
         guard let context = modelContext else {
             assertionFailure("addChapter called before modelContext was set")
