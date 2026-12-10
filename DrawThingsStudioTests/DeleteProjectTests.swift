@@ -268,6 +268,82 @@ final class DeleteProjectTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: path("keep.png")))
     }
 
+    // MARK: - deleteVariant
+
+    @MainActor
+    func testDeleteVariantTrashesOnlyItsImage() throws {
+        let (ctx, container) = try makeContext()
+        let project = addProject("P", to: ctx, imagePaths: [path("a.png"), path("b.png")])
+        try ctx.save()
+        var trashed: [URL] = []
+        var savedAtTrash: [String?]?
+        let vm = makeVM(ctx) { _ in XCTFail("deleting a variant must not remove files permanently") }
+        vm.trashFiles = { urls in
+            trashed += urls
+            savedAtTrash = (try? ModelContext(container).fetch(FetchDescriptor<SceneVariant>()))?.map(\.imagePath)
+        }
+        vm.selectProject(project)
+        let variant = try XCTUnwrap(vm.selectedScene?.variants.first { $0.imagePath == path("a.png") })
+
+        vm.deleteVariant(variant)
+
+        XCTAssertEqual(trashed.map(\.lastPathComponent), ["a.png", "a.json"])
+        XCTAssertEqual(savedAtTrash, [path("b.png")], "the delete is in the store before any file goes")
+        XCTAssertEqual(vm.selectedScene?.variants.map(\.imagePath), [path("b.png")])
+    }
+
+    @MainActor
+    func testDeleteVariantKeepsAnImageAnotherVariantUses() throws {
+        let (ctx, container) = try makeContext()
+        _ = container
+        let project = addProject("P", to: ctx, imagePaths: [path("shared.png"), path("shared.png")])
+        var trashed: [URL] = []
+        let vm = makeVM(ctx) { _ in }
+        vm.trashFiles = { trashed += $0 }
+        vm.selectProject(project)
+        let variant = try XCTUnwrap(vm.selectedScene?.variants.first)
+
+        vm.deleteVariant(variant)
+
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertEqual(vm.selectedScene?.variants.count, 1)
+    }
+
+    @MainActor
+    func testDeleteVariantKeepsTheImageWhenSavingFails() throws {
+        struct SaveFailed: Error {}
+        let (ctx, container) = try makeContext()
+        _ = container
+        let project = addProject("P", to: ctx, imagePaths: [path("a.png")])
+        var trashed: [URL] = []
+        let vm = makeVM(ctx) { _ in }
+        vm.trashFiles = { trashed += $0 }
+        vm.saveContext = { _ in throw SaveFailed() }
+        vm.selectProject(project)
+        let variant = try XCTUnwrap(vm.selectedScene?.variants.first)
+
+        vm.deleteVariant(variant)
+
+        XCTAssertTrue(trashed.isEmpty)
+    }
+
+    @MainActor
+    func testDeleteVariantWithInlineImageTrashesNothing() throws {
+        let (ctx, container) = try makeContext()
+        _ = container
+        let project = addProject("P", to: ctx, imagePaths: [nil])
+        var trashCalls = 0
+        let vm = makeVM(ctx) { _ in }
+        vm.trashFiles = { _ in trashCalls += 1 }
+        vm.selectProject(project)
+        let variant = try XCTUnwrap(vm.selectedScene?.variants.first)
+
+        vm.deleteVariant(variant)
+
+        XCTAssertEqual(trashCalls, 0)
+        XCTAssertEqual(vm.selectedScene?.variants.count, 0)
+    }
+
     // MARK: - Confirmation text
 
     @MainActor

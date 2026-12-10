@@ -212,10 +212,23 @@ final class StoryStudioViewModel: ObservableObject {
         }
     }
 
+    /// Moves files to the Trash (off the main actor; missing files are ignored). Injectable for unit tests.
+    var trashFiles: ([URL]) -> Void = { urls in
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for url in urls { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+        }
+    }
+
     /// Image files of `project`'s variants, with their JSON sidecars: only files inside the
     /// Story Studio image folder that no variant of another project still uses.
     private func imageFilesToDelete(for project: StoryProject, in context: ModelContext) -> [URL] {
-        let variants = project.chapters.flatMap(\.scenes).flatMap(\.variants)
+        imageFilesToDelete(for: project.chapters.flatMap(\.scenes).flatMap(\.variants), in: context)
+    }
+
+    /// Image files of `variants`, with their JSON sidecars: only files inside the
+    /// Story Studio image folder that no other variant still uses.
+    private func imageFilesToDelete(for variants: [SceneVariant], in context: ModelContext) -> [URL] {
         let paths = Set(variants.compactMap(\.imagePath))
         guard !paths.isEmpty else { return [] }
         let ownIDs = Set(variants.map(\.id))
@@ -889,8 +902,11 @@ final class StoryStudioViewModel: ObservableObject {
         selectedProject?.modifiedAt = Date()
     }
 
+    /// Deletes the variant and moves its image file (PNG + JSON sidecar) to the Trash, unless
+    /// another variant still uses that file.
     func deleteVariant(_ variant: SceneVariant) {
         guard let context = modelContext, let scene = selectedScene else { return }
+        let files = imageFilesToDelete(for: [variant], in: context)
         let wasSelected = variant.isSelected
         let wasApproved = variant.isApproved
         scene.variants.removeAll { $0.id == variant.id }
@@ -907,6 +923,15 @@ final class StoryStudioViewModel: ObservableObject {
         selectedProject?.modifiedAt = Date()
         context.delete(variant)
         if wasApproved { onSceneChanged?(scene) }
+        guard !files.isEmpty else { return }
+        // Save before moving files: an unsaved delete could come back (quit, crash) without its image.
+        do {
+            try saveContext(context)
+        } catch {
+            logger.error("Saving after deleting a variant failed, keeping its image: \(error.localizedDescription)")
+            return
+        }
+        trashFiles(files)
     }
 
     /// Load image data for a variant from its file path (preferred) or legacy imageData blob.
