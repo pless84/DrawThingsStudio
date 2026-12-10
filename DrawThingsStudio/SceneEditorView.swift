@@ -196,6 +196,8 @@ struct SceneEditorView: View {
                         .font(.caption)
                 }
                 .menuStyle(.borderlessButton)
+                .help("Add a character to this panel")
+                .accessibilityLabel("Add character")
                 .frame(width: 24)
                 .accessibilityIdentifier("sceneEditor_addCharacter")
             }
@@ -255,6 +257,8 @@ struct SceneEditorView: View {
                         .foregroundColor(.red.opacity(0.7))
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
+                .help("Remove from this panel")
+                .accessibilityLabel("Remove \(character?.name ?? "character") from panel")
             }
 
             // Presence details
@@ -752,6 +756,7 @@ struct DialogueLinesEditor: View {
             }
             .buttonStyle(NeumorphicIconButtonStyle())
             .help("Remove line")
+            .accessibilityLabel("Remove line")
         }
     }
 

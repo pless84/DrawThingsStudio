@@ -149,6 +149,6 @@ extension View {
                     .zIndex(999)
             }
         }
-        .animation(.easeInOut(duration: 0.15), value: image.wrappedValue != nil)
+        .neuAnimation(.easeInOut(duration: 0.15), value: image.wrappedValue != nil)
     }
 }

@@ -274,6 +274,20 @@ struct ComicPageEditorView: View {
             if targeted { dropTargetSlot = index } else if dropTargetSlot == index { dropTargetSlot = nil }
         }
         .offset(x: r.minX, y: r.minY)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(placement.map { AccessibilityText.comicPanelLabel(
+            slot: index, title: vm.scene(id: $0.sceneId)?.title ?? "") } ?? "Empty slot \(index + 1)")
+        .accessibilityHint(placement == nil ? "Drag a panel from the tray here" : "")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            vm.selectPlacement(placement)
+            vm.selectedBalloon = nil
+        }
+        .accessibilityAction(named: "Add Balloon") {
+            if let placement { vm.addBalloon(to: placement) }
+        }
+        .accessibilityAction(named: "Zoom In") { if let placement { vm.updateCrop(placement, zoom: placement.cropZoom * 1.1) } }
+        .accessibilityAction(named: "Zoom Out") { if let placement { vm.updateCrop(placement, zoom: placement.cropZoom / 1.1) } }
         .accessibilityIdentifier("comic.slot_\(index)")
     }
 
@@ -292,6 +306,7 @@ struct ComicPageEditorView: View {
             }
             .help("Drag onto another slot to move or swap this panel")
             .offset(x: r.maxX - 24, y: r.minY + 4)
+            .accessibilityHidden(true)  // dragging only; the panel element itself is labelled
     }
 
     // MARK: Balloons
@@ -335,6 +350,12 @@ struct ComicPageEditorView: View {
                 )
                 .offset(x: f.minX, y: f.minY)
                 .help("Drag to move, double-click to edit text")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(AccessibilityText.balloonLabel(kind: b.kind, speaker: b.speakerName, text: b.text))
+                .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { select(b, placement: placement) }
+                .accessibilityAction(named: "Edit Text") { beginEditing(b, placement: placement) }
+                .accessibilityAction(named: "Delete") { vm.deleteBalloon(b) }
 
             if selected {
                 // Resize handle (bottom-right corner).
@@ -358,6 +379,7 @@ struct ComicPageEditorView: View {
                     )
                     .offset(x: f.maxX - 6, y: f.maxY - 6)
                     .help("Drag to resize")
+                    .accessibilityHidden(true)
 
                 if b.kind != .caption {
                     handle(square: false)
@@ -379,6 +401,7 @@ struct ComicPageEditorView: View {
                         )
                         .offset(x: tailPoint.x - 6, y: tailPoint.y - 6)
                         .help("Drag to move the tail")
+                        .accessibilityHidden(true)
                 }
             }
         }

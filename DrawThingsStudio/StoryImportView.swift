@@ -612,6 +612,8 @@ struct StoryImportSheet: View {
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).fixedSize()
+                    .help("Merge or delete this character")
+                    .accessibilityLabel("Character actions")
                     .disabled(vm.isBusy)
                 }
             }
@@ -635,6 +637,8 @@ struct StoryImportSheet: View {
                         vm.draft?.settings.removeAll { $0.id == setting.id }
                     } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)
+                    .help("Delete setting")
+                    .accessibilityLabel("Delete setting")
                     .disabled(vm.isBusy)
                 }
             }
@@ -677,6 +681,7 @@ struct StoryImportSheet: View {
                                 .buttonStyle(.borderless)
                                 .disabled(vm.isBusy)
                                 .help("Delete panel")
+                                .accessibilityLabel("Delete panel")
                             }
                         }
                     }
@@ -787,6 +792,7 @@ struct ArtStyleField: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Choose a preset art style")
+            .accessibilityLabel("Art style presets")
             .accessibilityIdentifier(accessibilityID + ".presets")
         }
     }

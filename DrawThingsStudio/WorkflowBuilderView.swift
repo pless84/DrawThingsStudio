@@ -349,7 +349,7 @@ struct InstructionListView: View {
                 .scrollContentBackground(.hidden)
                 // Delete key (and Edit → Delete) while the list has focus.
                 .onDeleteCommand { viewModel.deleteSelectedInstruction() }
-                .animation(.spring(duration: 0.25, bounce: 0.1), value: viewModel.instructions.map(\.id))
+                .neuAnimation(.spring(duration: 0.25, bounce: 0.1), value: viewModel.instructions.map(\.id))
             }
 
             // Footer actions
@@ -634,7 +634,7 @@ struct InstructionEditorView: View {
                 ))
             }
         }
-        .animation(.spring(duration: 0.25, bounce: 0.1), value: viewModel.selectedInstructionID)
+        .neuAnimation(.spring(duration: 0.25, bounce: 0.1), value: viewModel.selectedInstructionID)
         .neuCard(cornerRadius: 24)
     }
 }

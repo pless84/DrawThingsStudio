@@ -157,7 +157,7 @@ struct NeumorphicButtonStyle: ButtonStyle {
             .foregroundColor(isProminent ? .white : .primary)
             .neuKeyboardFocusRing(cornerRadius: 14)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
     }
 }
 
@@ -182,8 +182,8 @@ struct NeumorphicPlainButtonStyle: ButtonStyle {
             )
             .neuKeyboardFocusRing(cornerRadius: 8)
             .scaleEffect(configuration.isPressed ? 0.95 : isHovered ? 1.02 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -210,8 +210,8 @@ struct NeumorphicIconButtonStyle: ButtonStyle {
             )
             .neuKeyboardFocusRing(cornerRadius: 6)
             .scaleEffect(configuration.isPressed ? 0.92 : isHovered ? 1.05 : 1.0)
-            .animation(.spring(response: 0.15, dampingFraction: 0.6), value: configuration.isPressed)
-            .animation(.spring(response: 0.15, dampingFraction: 0.6), value: isHovered)
+            .neuAnimation(.spring(response: 0.15, dampingFraction: 0.6), value: configuration.isPressed)
+            .neuAnimation(.spring(response: 0.15, dampingFraction: 0.6), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -265,8 +265,8 @@ struct NeumorphicSidebarItem: ViewModifier {
                     )
             )
             .scaleEffect(isHovered && !isSelected ? 1.02 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isSelected)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isSelected)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -293,7 +293,7 @@ struct NeumorphicProgressBar: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.neuAccent.opacity(0.6))
                     .frame(width: geometry.size.width * CGFloat(min(max(value, 0), 1)))
-                    .animation(.easeInOut(duration: 0.3), value: value)
+                    .neuAnimation(.easeInOut(duration: 0.3), value: value)
             }
         }
         .frame(height: 8)
@@ -388,6 +388,13 @@ struct NeuAnimationModifier<V: Equatable>: ViewModifier {
     func body(content: Content) -> some View {
         content.animation(reduceMotion ? nil : animation, value: value)
     }
+}
+
+/// `withAnimation` that respects Reduce Motion: with it on, the change happens without animation.
+@MainActor
+@discardableResult
+func neuWithAnimation<Result>(_ animation: Animation? = .default, _ body: () throws -> Result) rethrows -> Result {
+    try withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation, body)
 }
 
 extension View {
