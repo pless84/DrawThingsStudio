@@ -135,6 +135,12 @@ extension KeyboardShortcut {
     }
 }
 
+extension EventModifiers {
+    /// Only the keys a person holds down (⌘ ⌥ ⌃ ⇧). macOS also flags arrow and function keys with
+    /// numeric-pad and function bits, and Caps Lock adds its own, so a plain ↑ never has empty `modifiers`.
+    var held: EventModifiers { intersection([.command, .option, .control, .shift]) }
+}
+
 // MARK: - The catalog
 
 enum Shortcut {

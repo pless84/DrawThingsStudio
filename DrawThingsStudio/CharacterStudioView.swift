@@ -122,7 +122,7 @@ struct CharacterStudioView: View {
                 .focusable()
                 .focused($listFocused)
                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                    guard press.modifiers.isEmpty else { return .ignored }
+                    guard press.modifiers.held.isEmpty else { return .ignored }
                     let ids = filteredCharacters.map(\.id)
                     if let id = CommandRouting.adjacentID(in: ids, from: selectedID, by: press.key == .upArrow ? -1 : 1) {
                         selectedID = id
