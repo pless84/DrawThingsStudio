@@ -170,6 +170,45 @@ final class KeyboardCommandTests: XCTestCase {
         XCTAssertEqual(bound?.modifiers, [.option, .command])
     }
 
+    func testSharedKeysRouteToTheOpenSection() {
+        func route(_ key: SharedKey, _ section: SidebarItem?,
+                   _ mode: StoryStudioViewModel.StudioMode? = nil) -> SharedKeyAction? {
+            CommandRouting.sharedKeyAction(key, in: section, storyMode: mode)
+        }
+        XCTAssertEqual(route(.previous, .workflow), .moveUp)
+        XCTAssertEqual(route(.next, .workflow), .moveDown)
+        XCTAssertNil(route(.generate, .workflow))
+        XCTAssertEqual(route(.generate, .generateImage), .generateImage)
+        XCTAssertNil(route(.next, .generateImage))
+        XCTAssertEqual(route(.previous, .storyStudio, .scenes), .previousPanel)
+        XCTAssertEqual(route(.next, .storyStudio, .scenes), .nextPanel)
+        XCTAssertEqual(route(.generate, .storyStudio, .scenes), .generatePanel)
+        XCTAssertEqual(route(.previous, .storyStudio, .comic), .previousPage)
+        XCTAssertEqual(route(.next, .storyStudio, .comic), .nextPage)
+        XCTAssertNil(route(.generate, .storyStudio, .comic))
+        XCTAssertNil(route(.next, .storyStudio), "no project open")
+        XCTAssertEqual(route(.previous, .characterStudio), .previousCharacter)
+        XCTAssertEqual(route(.next, .characterStudio), .nextCharacter)
+        XCTAssertEqual(route(.generate, .characterStudio), .generateReference)
+        for key in SharedKey.allCases {
+            XCTAssertNil(route(key, .imageInspector))
+            XCTAssertNil(route(key, nil))
+        }
+    }
+
+    func testEachRoutedActionUsesItsSharedKey() {
+        let sections: [SidebarItem] = [.workflow, .generateImage, .storyStudio, .characterStudio]
+        for key in SharedKey.allCases {
+            for section in sections {
+                for mode in [nil, StoryStudioViewModel.StudioMode.scenes, .comic] {
+                    guard let action = CommandRouting.sharedKeyAction(key, in: section, storyMode: mode) else { continue }
+                    XCTAssertEqual(action.shortcut.keyboardShortcut, key.shortcut.keyboardShortcut,
+                                   "\(action) is on another key than its routed item")
+                }
+            }
+        }
+    }
+
     func testAdjacentCharacterIDStopsAtTheEnds() {
         let ids = [UUID(), UUID(), UUID()]
         XCTAssertEqual(CommandRouting.adjacentID(in: ids, from: ids[0], by: 1), ids[1])

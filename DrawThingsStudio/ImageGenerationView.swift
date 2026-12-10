@@ -1154,11 +1154,8 @@ struct ImageGenerationView: View {
                 }
                 .buttonStyle(NeumorphicButtonStyle(isProminent: true))
                 .controlSize(.large)
-                // Only while Generate Image is open: the view stays alive (hidden) in other
-                // sections, where ⌘↩ generates a panel or a character reference instead.
-                .keyboardShortcut(.when(selectedSidebarItem == .generateImage, Shortcut.generateImage))
-                .disabled(viewModel.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                          viewModel.config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                // ⌘↩ is the View menu's routed Generate item (`SharedKey`), shared with other sections.
+                .disabled(!viewModel.hasPromptAndModel)
                 .help(Shortcut.generateImage.tooltip("Generate with Draw Things"))
                 .accessibilityIdentifier("generate_generateButton")
                 .accessibilityLabel(viewModel.steps.count > 1 ? "Run pipeline" : "Generate image")

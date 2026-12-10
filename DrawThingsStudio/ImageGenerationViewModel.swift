@@ -508,6 +508,15 @@ final class ImageGenerationViewModel: ObservableObject {
     }
 
     /// Dispatches to `runPipeline()` for multi-step, or `generate()` for single-step.
+    /// The Generate button's condition: a prompt and a model.
+    var hasPromptAndModel: Bool {
+        !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether ⌘↩ can generate now (the Generate button is shown and enabled).
+    var canGenerate: Bool { !isGenerating && hasPromptAndModel }
+
     func generateOrRunPipeline() {
         if steps.count > 1 {
             runPipeline()
