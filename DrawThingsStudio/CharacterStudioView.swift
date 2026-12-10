@@ -31,7 +31,7 @@ struct CharacterStudioView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .neuBackground()
-        .focusedSceneValue(\.characterStudioActions, CharacterStudioActions(newCharacter: addCharacter))
+        .focusedSceneValue(\.characterStudioActions, menuActions)
         .onAppear {
             viewModel.setModelContext(modelContext)
             if selectedID == nil { selectedID = sortedCharacters.first?.id }
@@ -236,6 +236,24 @@ struct CharacterStudioView: View {
     }
 
     // MARK: - Actions
+
+    /// What the Character menu and ⌘N do here.
+    private var menuActions: CharacterStudioActions {
+        let ids = filteredCharacters.map(\.id)
+        let selected = libraryCharacters.first { $0.id == selectedID }
+        let canGenerate = selected != nil && !viewModel.isGenerating && !viewModel.isGeneratingReference
+            && (selected?.project != nil || styleProject != nil)
+        return CharacterStudioActions(
+            newCharacter: addCharacter,
+            adjacentCharacter: { offset in
+                guard let id = CommandRouting.adjacentID(in: ids, from: selectedID, by: offset) else { return nil }
+                return { selectedID = id }
+            },
+            generateReference: canGenerate ? { [styleProject] in
+                if let selected { viewModel.generateReferenceImage(for: selected, styleProject: styleProject) }
+            } : nil
+        )
+    }
 
     /// Stories holding a linked copy of `character`.
     private func stories(using character: StoryCharacter) -> [StoryProject] {

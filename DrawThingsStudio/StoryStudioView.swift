@@ -13,15 +13,16 @@ struct StoryStudioView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
     @State private var showingImportSheet = false
-    @State private var mode: StudioMode = .scenes
     @State private var comicVM: ComicLayoutViewModel?
     /// Project waiting for the delete confirmation.
     @State private var projectToDelete: StoryProject?
     @Query(filter: #Predicate<StoryCharacter> { $0.isInLibrary }) private var libraryCharacters: [StoryCharacter]
     /// Story character waiting for the "Update from Character Studio" confirmation.
     @State private var characterToUpdate: StoryCharacter?
+    /// The variant strip has keyboard focus (←/→ select, Space approves, ⌘⌫ deletes).
+    @FocusState private var variantStripFocused: Bool
 
-    enum StudioMode { case scenes, comic }
+    typealias StudioMode = StoryStudioViewModel.StudioMode
 
     var body: some View {
         Group {
@@ -49,6 +50,9 @@ struct StoryStudioView: View {
         }
         .onChange(of: viewModel.selectedProject?.id) { _, _ in
             comicVM?.selectedProject = viewModel.selectedProject
+        }
+        .onChange(of: viewModel.studioMode) { _, mode in
+            if mode == .comic { comicVM?.chapter = viewModel.selectedChapter }
         }
         .sheet(isPresented: $viewModel.showingNewProjectSheet) {
             NewProjectSheet(viewModel: viewModel)
@@ -196,7 +200,7 @@ struct StoryStudioView: View {
             navigatorColumn(project: project)
                 .frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
 
-            if mode == .comic, let comicVM {
+            if viewModel.studioMode == .comic, let comicVM {
                 // Comic mode: page thumbnails | page editor | inspector
                 ComicLayoutView(vm: comicVM)
                     .frame(minWidth: 760)
@@ -213,7 +217,7 @@ struct StoryStudioView: View {
                     .frame(minWidth: 350, idealWidth: 450)
             }
 
-            if mode == .scenes {
+            if viewModel.studioMode == .scenes {
                 // Column 3: Preview & Generation
                 previewColumn(project: project)
                     .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
@@ -326,10 +330,9 @@ struct StoryStudioView: View {
     }
 
     private func modeButton(_ title: String, icon: String, target: StudioMode, id: String) -> some View {
-        let active = mode == target
+        let active = viewModel.studioMode == target
         return Button {
-            mode = target
-            if target == .comic { comicVM?.chapter = viewModel.selectedChapter }
+            viewModel.studioMode = target
         } label: {
             Label(title, systemImage: icon)
                 .font(.caption)
@@ -762,8 +765,33 @@ struct StoryStudioView: View {
                         variantThumbnail(variant: variant)
                     }
                 }
+                .padding(4)
             }
+            .focusable()
+            .focused($variantStripFocused)
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .space, .delete]) { press in
+                handleVariantKey(press)
+            }
+            .help("Click a variant, then use ← → to choose, Space to approve, ⌘⌫ to delete")
         }
+    }
+
+    /// Keys on the focused variant strip. ⌘⌫ deletes the selected variant (its image goes to the Trash).
+    private func handleVariantKey(_ press: KeyPress) -> KeyPress.Result {
+        switch press.key {
+        case .leftArrow where press.modifiers.isEmpty:
+            viewModel.selectAdjacentVariant(by: -1)
+        case .rightArrow where press.modifiers.isEmpty:
+            viewModel.selectAdjacentVariant(by: 1)
+        case .space where press.modifiers.isEmpty:
+            viewModel.toggleApprovalOfSelectedVariant()
+        case .delete where press.modifiers == .command:
+            guard let variant = viewModel.selectedScene?.selectedVariant else { return .ignored }
+            viewModel.deleteVariant(variant)
+        default:
+            return .ignored
+        }
+        return .handled
     }
 
     private func variantThumbnail(variant: SceneVariant) -> some View {
@@ -807,6 +835,7 @@ struct StoryStudioView: View {
         }
         .onTapGesture {
             viewModel.selectVariant(variant)
+            variantStripFocused = true
         }
         .contextMenu {
             Button("Select") { viewModel.selectVariant(variant) }

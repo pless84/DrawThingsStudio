@@ -1154,7 +1154,9 @@ struct ImageGenerationView: View {
                 }
                 .buttonStyle(NeumorphicButtonStyle(isProminent: true))
                 .controlSize(.large)
-                .keyboardShortcut(.return, modifiers: .command)
+                // Only while Generate Image is open: the view stays alive (hidden) in other
+                // sections, where ⌘↩ generates a panel or a character reference instead.
+                .keyboardShortcut(.when(selectedSidebarItem == .generateImage, .return))
                 .disabled(viewModel.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           viewModel.config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityIdentifier("generate_generateButton")

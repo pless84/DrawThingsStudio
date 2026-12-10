@@ -98,6 +98,7 @@ struct DrawThingsStudioApp: App {
             NavigationCommands()
             FileCommands()
             WorkflowCommands()
+            StoryCommands()
         }
 
         #if os(macOS)
@@ -143,13 +144,14 @@ struct WorkflowCommands: Commands {
             Button("Move Up") {
                 viewModel?.moveSelectedUp()
             }
-            .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+            // ⌥⌘↑/↓ also step through panels, pages and characters elsewhere: bound only in StoryFlow.
+            .keyboardShortcut(.when(viewModel != nil, .upArrow, [.option, .command]))
             .disabled(viewModel?.hasSelection != true)
 
             Button("Move Down") {
                 viewModel?.moveSelectedDown()
             }
-            .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+            .keyboardShortcut(.when(viewModel != nil, .downArrow, [.option, .command]))
             .disabled(viewModel?.hasSelection != true)
         }
 
