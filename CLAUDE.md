@@ -229,7 +229,7 @@ User copies to Draw Things' StoryflowPipeline.js
 - **@Query macros** - SwiftData queries in views
 - **Focused values** - Keyboard shortcut coordination between views: `activeSection`, `sidebarSelection` and `characterStudioActions` via `focusedSceneValue`; the Story and Comic view models via `focusedSceneObject` / `@FocusedObject`
 - **Shortcut catalog** - Every shortcut is a `ShortcutEntry` in `ShortcutCatalog.swift` (`Shortcut.*`). Menus bind keys from it, Help → Keyboard Shortcuts (⌘/, `KeyboardShortcutsView`) lists it, and `ShortcutCatalogTests` fails on two entries competing for the same keys. Add a shortcut there first
-- **Shared keys** - Keys reused across sections (⌥⌘↑/↓, ⌘↩) are bound with `.keyboardShortcut(.when(active, entry))`, so only the open section's menu item holds them; plain keys (arrows, Space, Delete, Tab) only via `onKeyPress` on focused views, never as menu key equivalents
+- **Shared keys** - Keys reused across sections (⌥⌘↑/↓, ⌘↩) are bound with `.keyboardShortcut(.when(active, entry))`, so only the open section's menu item holds them; plain keys (arrows, Space, Delete, Tab) only via `onKeyPress` on focused views, never as menu key equivalents. In `onKeyPress` compare `press.modifiers.held` (⌘⌥⌃⇧ only), never raw `press.modifiers`: arrow keys always carry numeric-pad/function bits
 - **Accessibility** - Icon-only buttons get an `accessibilityLabel` matching their `.help`; VoiceOver wording for variants, panels and balloons lives in `AccessibilityText`; use `neuAnimation` / `neuWithAnimation` (not `.animation` / `withAnimation`) so Reduce Motion is respected; neumorphic button styles draw `NeuKeyboardFocusRing`
 - **Hidden sections stay alive** - Workflow, Generate Image, Inspector and Story Studio are kept at opacity 0 (`ContentView`), so their in-view `.keyboardShortcut`s and focused values stay live; gate shortcuts on the selected section, never on whether the view exists
 - **SwiftData tests** - in-memory `ModelContainer(for: AppSchema.schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))` and `ModelContext`; insert objects before setting relationships (SwiftData on macOS 14 crashes otherwise). Tests using SwiftUI types (`KeyboardShortcut`) need `import SwiftUI`
@@ -335,6 +335,12 @@ DrawThingsGenerationConfig → DrawThingsConfiguration (gRPC)
 
 ### Headless gRPCServerCLI
 Run Draw Things' `gRPCServerCLI-macOS` with `--no-flash-attention`, or generations come back as noise. Started from launchd it needs Full Disk Access to read Draw Things' models, and custom models need `custom.json` / `custom_lora.json` visible in its `Documents/Models`.
+
+### Testing in the running app
+- A Debug build uses the same sandbox container as the installed app (same bundle ID), so it shows the user's real projects even with a different `HOME`: don't approve, generate, delete or auto-layout while testing
+- Menu key equivalents (⌘1, ⌥⌘↓ …) fire only while the app is frontmost; keys sent to a background window reach focused views but not menus
+- Launch with `open -n --env …` (not the binary directly) so the menu bar is reachable by automation
+- macOS localizes key equivalents to the keyboard layout (on Danish ⌘/ shows as ⌘´), so the menu can differ from `ShortcutEntry.display`
 
 ### Sandboxed Storage Location
 The app is sandboxed. All file-based storage is under the container:
