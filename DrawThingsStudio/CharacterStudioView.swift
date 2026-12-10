@@ -31,6 +31,7 @@ struct CharacterStudioView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .neuBackground()
+        .focusedSceneValue(\.characterStudioActions, CharacterStudioActions(newCharacter: addCharacter))
         .onAppear {
             viewModel.setModelContext(modelContext)
             if selectedID == nil { selectedID = sortedCharacters.first?.id }
@@ -81,7 +82,7 @@ struct CharacterStudioView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
-                .help("New character")
+                .help("New character (⌘N)")
                 .accessibilityIdentifier("characterStudio_add")
             }
             .padding(12)
