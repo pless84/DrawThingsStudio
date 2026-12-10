@@ -253,6 +253,7 @@ struct StoryStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("New project")
+                .accessibilityLabel("New project")
                 .accessibilityIdentifier("storyStudio_newProjectFromNav")
 
                 Button(action: { showingImportSheet = true }) {
@@ -261,6 +262,7 @@ struct StoryStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("New comic from story…")
+                .accessibilityLabel("New comic from story")
                 .accessibilityIdentifier("storyStudio.newComicFromStoryNav")
 
                 Button(action: {
@@ -271,6 +273,7 @@ struct StoryStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("Project settings")
+                .accessibilityLabel("Project settings")
                 .accessibilityIdentifier("storyStudio_projectSettings")
 
                 Button(action: {
@@ -283,6 +286,7 @@ struct StoryStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("Close project")
+                .accessibilityLabel("Close project")
                 .accessibilityIdentifier("storyStudio_closeProject")
 
                 Button(action: { projectToDelete = viewModel.selectedProject }) {
@@ -291,6 +295,7 @@ struct StoryStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("Delete project")
+                .accessibilityLabel("Delete project")
                 .accessibilityIdentifier("storyStudio_deleteProject")
             }
             .padding(12)
@@ -468,6 +473,13 @@ struct StoryStudioView: View {
                 viewModel.deleteScene(scene)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(scene.title)
+        .accessibilityValue(AccessibilityText.panelValue(isApproved: scene.isApproved,
+                                                         hasImage: scene.generatedImageData != nil))
+        .accessibilityAddTraits(viewModel.selectedScene?.id == scene.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { viewModel.selectScene(scene) }
+        .accessibilityAction(named: "Delete Scene") { viewModel.deleteScene(scene) }
         .accessibilityIdentifier("storyStudio_scene_\(scene.title)")
     }
 
@@ -510,6 +522,7 @@ struct StoryStudioView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("New character, or one from Character Studio")
+                .accessibilityLabel("Add character")
                 .accessibilityIdentifier("storyStudio_addCharacter")
             }
             .padding(.horizontal, 12)
@@ -669,6 +682,7 @@ struct StoryStudioView: View {
                     color: connectionStatusColor,
                     text: viewModel.connectionStatus.displayText
                 )
+                .accessibilityLabel("Draw Things: \(viewModel.connectionStatus.displayText)")
                 Spacer()
                 Button(action: {
                     Task { await viewModel.checkConnection() }
@@ -677,6 +691,8 @@ struct StoryStudioView: View {
                         .font(.caption)
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
+                .help("Check the connection to Draw Things")
+                .accessibilityLabel("Check connection")
                 .accessibilityIdentifier("storyStudio_checkConnection")
             }
             .padding(12)
@@ -810,7 +826,9 @@ struct StoryStudioView: View {
     }
 
     private func variantThumbnail(variant: SceneVariant) -> some View {
-        ZStack(alignment: .topTrailing) {
+        let variants = viewModel.selectedScene?.sortedVariants ?? []
+        let index = variants.firstIndex(where: { $0.id == variant.id }) ?? 0
+        return ZStack(alignment: .topTrailing) {
             Group {
                 // Load from file path (preferred) or legacy imageData blob.
                 if let nsImage = viewModel.imageForVariant(variant) {
@@ -852,6 +870,15 @@ struct StoryStudioView: View {
             viewModel.selectVariant(variant)
             variantStripFocused = true
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(AccessibilityText.variantLabel(index: index, count: variants.count))
+        .accessibilityValue(AccessibilityText.variantValue(isApproved: variant.isApproved, isSelected: variant.isSelected))
+        .accessibilityAddTraits(variant.isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { viewModel.selectVariant(variant) }
+        .accessibilityAction(named: variant.isApproved ? "Unapprove" : "Approve") {
+            if variant.isApproved { viewModel.unapproveVariant(variant) } else { viewModel.approveVariant(variant) }
+        }
+        .accessibilityAction(named: "Delete") { viewModel.deleteVariant(variant) }
         .contextMenu {
             Button("Select") { viewModel.selectVariant(variant) }
             Divider()
@@ -911,6 +938,7 @@ struct StoryStudioView: View {
                     }
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .help("Open Story Studio images folder")
+                    .accessibilityLabel("Open Story Studio images folder")
                 }
 
                 HStack(spacing: 10) {
@@ -1529,7 +1557,7 @@ struct ProjectSettingsSheet: View {
 
             // Dropdown button
             Button {
-                withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
+                neuWithAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
                     isPresetExpanded.toggle()
                     if isPresetExpanded {
                         presetSearchText = ""
@@ -1589,7 +1617,7 @@ struct ProjectSettingsSheet: View {
                             if presetSearchText.isEmpty {
                                 Button {
                                     selectedPresetID = ""
-                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                    neuWithAnimation(.easeInOut(duration: 0.2)) {
                                         isPresetExpanded = false
                                     }
                                 } label: {
@@ -1625,7 +1653,7 @@ struct ProjectSettingsSheet: View {
                                     Button {
                                         selectedPresetID = config.id.uuidString
                                         loadPreset(config)
-                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                        neuWithAnimation(.easeInOut(duration: 0.2)) {
                                             isPresetExpanded = false
                                         }
                                     } label: {

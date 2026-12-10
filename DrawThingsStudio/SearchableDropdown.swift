@@ -46,7 +46,7 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
         VStack(alignment: .leading, spacing: 4) {
             // Header with selection button
             Button {
-                withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
+                neuWithAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
                     isExpanded.toggle()
                     if isExpanded {
                         searchText = ""
@@ -82,7 +82,7 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
             }
             .buttonStyle(.plain)
             .scaleEffect(isHovered ? 1.01 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
             .onHover { hovering in
                 isHovered = hovering
             }
@@ -126,7 +126,7 @@ struct SearchableDropdown<Item: Identifiable & Hashable>: View {
 
                                     Button {
                                         selection = label
-                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                        neuWithAnimation(.easeInOut(duration: 0.2)) {
                                             isExpanded = false
                                         }
                                     } label: {
@@ -642,7 +642,7 @@ struct ModelSelectorView: View {
                 VStack(spacing: 0) {
                     // Selection button
                     Button {
-                        withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
+                        neuWithAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
                             isExpanded.toggle()
                             if isExpanded {
                                 searchText = ""
@@ -682,7 +682,7 @@ struct ModelSelectorView: View {
                     }
                     .buttonStyle(.plain)
                     .scaleEffect(isHovered ? 1.01 : 1.0)
-                    .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+                    .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
                     .onHover { hovering in
                         isHovered = hovering
                     }
@@ -804,7 +804,7 @@ struct ModelSelectorView: View {
         let isSelected = selection == model.filename
         return Button {
             selection = model.filename
-            withAnimation(.easeInOut(duration: 0.2)) {
+            neuWithAnimation(.easeInOut(duration: 0.2)) {
                 isExpanded = false
             }
         } label: {

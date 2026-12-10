@@ -52,6 +52,8 @@ struct StoryProjectLibraryView: View {
                         Image(systemName: "plus")
                     }
                     .buttonStyle(NeumorphicIconButtonStyle())
+                    .help("New project")
+                    .accessibilityLabel("New project")
                     .accessibilityIdentifier("storyLibrary_newProject")
 
                     Button(action: { showingImportSheet = true }) {
@@ -59,6 +61,7 @@ struct StoryProjectLibraryView: View {
                     }
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .help("New comic from story…")
+                    .accessibilityLabel("New comic from story")
                     .accessibilityIdentifier("storyLibrary_newComicFromStory")
                 }
                 .padding()

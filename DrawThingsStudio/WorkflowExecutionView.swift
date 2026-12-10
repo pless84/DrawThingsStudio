@@ -136,7 +136,7 @@ struct WorkflowExecutionView: View {
                     .listStyle(.plain)
                     .onChange(of: viewModel.executionLog.count) { _, _ in
                         if let lastId = viewModel.executionLog.last?.id {
-                            withAnimation {
+                            neuWithAnimation {
                                 proxy.scrollTo(lastId, anchor: .bottom)
                             }
                         }

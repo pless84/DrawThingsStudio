@@ -139,7 +139,7 @@ struct ContentView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: selectedItem)
+            .neuAnimation(.easeInOut(duration: 0.2), value: selectedItem)
             .onDrop(of: [.fileURL, .url, .png, .tiff, .image], isTargeted: $isDetailDropTargeted) { providers in
                 routeDrop(providers)
             }
@@ -266,7 +266,7 @@ struct ContentView: View {
         let title = item.title
         let icon = item.icon
         return Button(action: {
-            withAnimation(.spring(response: 0.18, dampingFraction: 0.8)) {
+            neuWithAnimation(.spring(response: 0.18, dampingFraction: 0.8)) {
                 selectedItem = item
             }
         }) {

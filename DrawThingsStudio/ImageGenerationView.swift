@@ -394,7 +394,7 @@ struct ImageGenerationView: View {
             VStack(spacing: 0) {
                 // Selection button
                 Button {
-                    withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
+                    neuWithAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
                         isPresetExpanded.toggle()
                         if isPresetExpanded {
                             presetSearchText = ""
@@ -430,7 +430,7 @@ struct ImageGenerationView: View {
                 }
                 .buttonStyle(.plain)
                 .scaleEffect(isPresetHovered ? 1.01 : 1.0)
-                .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isPresetHovered)
+                .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isPresetHovered)
                 .onHover { hovering in
                     isPresetHovered = hovering
                 }
@@ -465,7 +465,7 @@ struct ImageGenerationView: View {
                                 if presetSearchText.isEmpty {
                                     Button {
                                         selectedPresetID = ""
-                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                        neuWithAnimation(.easeInOut(duration: 0.2)) {
                                             isPresetExpanded = false
                                         }
                                     } label: {
@@ -506,7 +506,7 @@ struct ImageGenerationView: View {
                                             Button {
                                                 selectedPresetID = config.id.uuidString
                                                 viewModel.loadPreset(config)
-                                                withAnimation(.easeInOut(duration: 0.2)) {
+                                                neuWithAnimation(.easeInOut(duration: 0.2)) {
                                                     isPresetExpanded = false
                                                 }
                                             } label: {
@@ -1214,7 +1214,7 @@ struct ImageGenerationView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: viewModel.generatedImages.isEmpty)
+        .neuAnimation(.easeInOut(duration: 0.3), value: viewModel.generatedImages.isEmpty)
         .neuCard(cornerRadius: 24)
         .sheet(item: $generatedImageToDescribe) { gi in
             ImageDescriptionView(
@@ -1258,7 +1258,7 @@ struct ImageGenerationView: View {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .animation(.spring(response: 0.4, dampingFraction: 0.75), value: viewModel.generatedImages.count)
+            .neuAnimation(.spring(response: 0.4, dampingFraction: 0.75), value: viewModel.generatedImages.count)
         }
     }
 
@@ -1760,7 +1760,7 @@ private struct ThumbnailItemView: View {
                     .stroke(isSelected ? Color.neuAccent.opacity(0.5) : Color.clear, lineWidth: 2)
             )
             .scaleEffect(isHovered ? 1.03 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+            .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
             .onHover { isHovered = $0 }
             .onTapGesture(count: 2) { onDoubleTap?() }
             .onTapGesture { viewModel.selectedImage = generatedImage }

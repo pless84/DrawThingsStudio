@@ -529,7 +529,7 @@ private struct HistoryRowView: View {
                 .stroke(strokeColor, lineWidth: 1)
         )
         .scaleEffect(scaleAmount)
-        .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
+        .neuAnimation(.spring(response: 0.2, dampingFraction: 0.7), value: isHovered)
         .contentShape(Rectangle())
         .onHover { hovering in
             isHovered = hovering

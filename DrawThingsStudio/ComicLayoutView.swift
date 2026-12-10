@@ -156,6 +156,7 @@ struct ComicLayoutView: View {
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .disabled(vm.selectedPage == nil)
                 .help("Re-layout this page's balloons (edited balloons are kept)")
+                .accessibilityLabel("Re-layout balloons")
                 .accessibilityIdentifier("comic.relayoutPage")
             }
         }
@@ -250,6 +251,7 @@ struct ComicPagesColumn: View {
                     .buttonStyle(NeumorphicIconButtonStyle())
                     .disabled(vm.chapter == nil)
                     .help("Add empty page")
+                    .accessibilityLabel("Add empty page")
                     .accessibilityIdentifier("comic.addPage")
             }
             .padding(10)
@@ -278,11 +280,14 @@ struct ComicPagesColumn: View {
                 HStack(spacing: 6) {
                     Button { vm.movePage(page, by: -1) } label: { Image(systemName: "arrow.up") }
                         .help("Move page earlier")
+                        .accessibilityLabel("Move page earlier")
                     Button { vm.movePage(page, by: 1) } label: { Image(systemName: "arrow.down") }
                         .help("Move page later")
+                        .accessibilityLabel("Move page later")
                     Spacer()
                     Button { vm.deletePage(page) } label: { Image(systemName: "trash") }
                         .help("Delete page (its panels return to the tray)")
+                        .accessibilityLabel("Delete page")
                         .accessibilityIdentifier("comic.deletePage")
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())

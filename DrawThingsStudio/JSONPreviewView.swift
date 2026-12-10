@@ -186,12 +186,12 @@ struct JSONPreviewView: View {
         pasteboard.clearContents()
         pasteboard.setString(jsonString, forType: .string)
 
-        withAnimation {
+        neuWithAnimation {
             copySuccess = true
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            withAnimation {
+            neuWithAnimation {
                 copySuccess = false
             }
         }

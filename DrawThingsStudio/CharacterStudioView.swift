@@ -85,6 +85,7 @@ struct CharacterStudioView: View {
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help("New character (⌘N)")
+                .accessibilityLabel("New character")
                 .accessibilityIdentifier("characterStudio_add")
             }
             .padding(12)
