@@ -94,7 +94,12 @@ Connect to local LLM providers for intelligent assistance:
 
 - **Neumorphic Design**: Soft-UI with warm beige tones, raised cards, and subtle shadows
 - **Sidebar Navigation**: Create (Image Inspector, Workflow Builder, Generate Image, Story Studio) and Library (DT Projects, Saved Workflows, Templates, Story Projects, Config Presets) sections
-- **Keyboard Shortcuts**: Cmd+Return to generate, standard editing shortcuts
+- **Keyboard Shortcuts**: Help → Keyboard Shortcuts (⌘/) lists them all, by section:
+  - **Anywhere**: ⌘1–⌘9 jump to the sidebar sections; ⌘N creates a workflow, scene or character depending on the section
+  - **Story Studio**: ⌥⌘↑/↓ previous/next panel, ⌘↩ generate panel, ⇧⌘↩ generate chapter, ⌥⌘←/→ variants, ⇧⌘A approve, ⇧⌘M Scenes/Comic
+  - **Comic layout**: ⌥⌘↑/↓ pages, ⇧⌘L auto-layout, ⌘E / ⇧⌘E export PDF / CBZ; on the page, Tab cycles panels and balloons, arrows nudge, B adds a balloon
+  - **Character Studio**: ⌥⌘↑/↓ previous/next character, ⌘↩ generate reference image
+- **Accessibility**: VoiceOver labels and actions for variants, panels and comic balloons; visible keyboard focus rings; Reduce Motion respected throughout
 
 ## Requirements
 

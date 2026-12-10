@@ -84,7 +84,7 @@ struct CharacterStudioView: View {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
-                .help("New character (⌘N)")
+                .help(Shortcut.newItem.tooltip("New character"))
                 .accessibilityLabel("New character")
                 .accessibilityIdentifier("characterStudio_add")
             }

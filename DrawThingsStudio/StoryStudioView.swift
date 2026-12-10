@@ -355,6 +355,7 @@ struct StoryStudioView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(Shortcut.switchMode.tooltip(target == .comic ? "Show the comic page layout" : "Show the panel editor"))
         .accessibilityIdentifier(id)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -374,7 +375,7 @@ struct StoryStudioView: View {
                         .font(.caption)
                 }
                 .buttonStyle(NeumorphicIconButtonStyle())
-                .help("New chapter (⇧⌘N)")
+                .help(Shortcut.newChapter.tooltip("New chapter"))
                 .accessibilityIdentifier("storyStudio_addChapter")
             }
             .padding(.horizontal, 12)
@@ -758,12 +759,14 @@ struct StoryStudioView: View {
                             Spacer()
                             Button("Unapprove") { viewModel.unapproveVariant(variant) }
                                 .buttonStyle(NeumorphicButtonStyle())
+                                .help(Shortcut.approveVariant.tooltip("Unapprove this variant"))
                         } else {
                             Spacer()
                             Button(action: { viewModel.approveVariant(variant) }) {
                                 Label("Approve", systemImage: "checkmark.circle")
                             }
                             .buttonStyle(NeumorphicButtonStyle())
+                            .help(Shortcut.approveVariant.tooltip("Approve this variant"))
                         }
                     }
                 }
@@ -929,6 +932,7 @@ struct StoryStudioView: View {
                     }
                     .buttonStyle(NeumorphicButtonStyle(isProminent: true))
                     .disabled(viewModel.selectedScene == nil)
+                    .help(Shortcut.generatePanel.tooltip("Generate this panel"))
                     .accessibilityIdentifier("storyStudio_generate")
 
                     Button {

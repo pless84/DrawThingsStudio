@@ -99,7 +99,13 @@ struct DrawThingsStudioApp: App {
             FileCommands()
             WorkflowCommands()
             StoryCommands()
+            HelpCommands()
         }
+
+        Window("Keyboard Shortcuts", id: KeyboardShortcutsView.windowID) {
+            KeyboardShortcutsView()
+        }
+        .windowResizability(.contentMinSize)
 
         #if os(macOS)
         Settings {
@@ -136,7 +142,7 @@ struct WorkflowCommands: Commands {
             Button("Duplicate Instruction") {
                 viewModel?.duplicateSelectedInstruction()
             }
-            .keyboardShortcut("d", modifiers: .command)
+            .keyboardShortcut(Shortcut.duplicateInstruction.keyboardShortcut)
             .disabled(viewModel?.hasSelection != true)
 
             Divider()
@@ -145,13 +151,13 @@ struct WorkflowCommands: Commands {
                 viewModel?.moveSelectedUp()
             }
             // ⌥⌘↑/↓ also step through panels, pages and characters elsewhere: bound only in StoryFlow.
-            .keyboardShortcut(.when(viewModel != nil, .upArrow, [.option, .command]))
+            .keyboardShortcut(.when(viewModel != nil, Shortcut.moveUp))
             .disabled(viewModel?.hasSelection != true)
 
             Button("Move Down") {
                 viewModel?.moveSelectedDown()
             }
-            .keyboardShortcut(.when(viewModel != nil, .downArrow, [.option, .command]))
+            .keyboardShortcut(.when(viewModel != nil, Shortcut.moveDown))
             .disabled(viewModel?.hasSelection != true)
         }
 
@@ -160,13 +166,13 @@ struct WorkflowCommands: Commands {
             Button("Validate") {
                 _ = viewModel?.validate()
             }
-            .keyboardShortcut("v", modifiers: [.command, .shift])
+            .keyboardShortcut(Shortcut.validate.keyboardShortcut)
             .disabled(viewModel?.instructions.isEmpty ?? true)
 
             Button("Copy JSON to Clipboard") {
                 viewModel?.copyToClipboard()
             }
-            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .keyboardShortcut(Shortcut.copyJSON.keyboardShortcut)
             .disabled(viewModel?.instructions.isEmpty ?? true)
 
             Divider()
