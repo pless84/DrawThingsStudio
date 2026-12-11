@@ -357,6 +357,8 @@ The app is sandboxed. All file-based storage is under the container:
 └── enhance_styles.json # Custom prompt enhancement styles
 ```
 NOT at `~/Library/Application Support/DrawThingsStudio/`. This is expected macOS sandbox behavior.
+- SwiftData store: `…/Data/Library/Application Support/DrawThingsStudio.store` (beside that folder, not `default.store`); inspect it read-only with `sqlite3 -readonly "file:<path>?mode=ro"` (tables `ZSTORYPROJECT`, …)
+- UserDefaults: `…/Data/Library/Preferences/tanque.org.DrawThingsStudio.plist`, shared by Debug builds even with `CFFIXED_USER_HOME`; read with `defaults read <plist> <key>`, but change settings through the running app's UI, not `defaults write` (the app's cached values overwrite it)
 
 ### gRPC Model Browsing
 When gRPC returns 0 models, the user needs to enable "Enable Model Browsing" in Draw Things settings. The app now shows this hint in the error message.
