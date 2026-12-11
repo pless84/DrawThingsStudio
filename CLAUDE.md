@@ -345,6 +345,7 @@ Run Draw Things' `gRPCServerCLI-macOS` with `--no-flash-attention`, or generatio
 - Debugging a menu key: log `NSApp.mainMenu` items' `keyEquivalent` / `isEnabled` from a temporary `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` with an os `Logger`, read via `/usr/bin/log show --predicate 'subsystem == "…"'` (zsh's `log` builtin shadows it). Don't open menus while reproducing: opening one refreshes its items and hides the bug
 - Navigation that saves: ⌥⌘← / ⌥⌘→ store the selected variant, and opening a story project bumps `modifiedAt` (it reorders Recent Projects); put a variant back by stepping the other way
 - Computer use: the background `app_menu` refuses items whose key looks like a clipboard key (Validate ⇧⌘V), so press those keys with full-screen control. Full-screen tools are refused while the session still holds an app window, so call `app_release` first
+- Check a key that changes data (⌘↩, ⇧⌘A …) without pressing it: open its menu and read the item's title and enabled state (shared keys are under View). The accessibility tree doesn't expose whether a SwiftUI button is disabled
 
 ### Sandboxed Storage Location
 The app is sandboxed. All file-based storage is under the container:
