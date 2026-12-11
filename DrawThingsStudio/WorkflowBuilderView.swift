@@ -237,8 +237,6 @@ struct WorkflowBuilderView: View {
 
 struct InstructionListView: View {
     @ObservedObject var viewModel: WorkflowBuilderViewModel
-    @State private var showValidation: Bool = false
-    @State private var validationResult: ValidationResult?
     @State private var isMultiSelectMode: Bool = false
     @State private var multiSelection = Set<UUID>()
     @State private var showClearConfirmation = false
@@ -253,8 +251,7 @@ struct InstructionListView: View {
                 // Validation button (hidden in multi-select mode)
                 if !isMultiSelectMode {
                     Button {
-                        validationResult = viewModel.validate()
-                        showValidation = true
+                        viewModel.validate()
                     } label: {
                         Image(systemName: validationStatusIcon)
                             .foregroundColor(validationStatusColor)
@@ -303,8 +300,8 @@ struct InstructionListView: View {
             .padding(.bottom, 4)
 
             // Validation panel
-            if showValidation, let result = validationResult {
-                ValidationPanel(result: result, isExpanded: $showValidation)
+            if viewModel.showValidation, let result = viewModel.validationResult {
+                ValidationPanel(result: result, isExpanded: $viewModel.showValidation)
             }
 
             // List
@@ -454,7 +451,7 @@ struct InstructionListView: View {
     }
 
     private var validationStatusIcon: String {
-        guard let result = validationResult else {
+        guard let result = viewModel.validationResult else {
             return "checkmark.circle"
         }
         if !result.errors.isEmpty {
@@ -467,7 +464,7 @@ struct InstructionListView: View {
     }
 
     private var validationStatusColor: Color {
-        guard let result = validationResult else {
+        guard let result = viewModel.validationResult else {
             return .secondary
         }
         if !result.errors.isEmpty {
