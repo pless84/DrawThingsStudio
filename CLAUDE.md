@@ -344,7 +344,7 @@ Run Draw Things' `gRPCServerCLI-macOS` with `--no-flash-attention`, or generatio
 - macOS localizes key equivalents to the keyboard layout (on Danish ⌘/ shows as ⌘´), so the menu can differ from `ShortcutEntry.display`
 - Debugging a menu key: log `NSApp.mainMenu` items' `keyEquivalent` / `isEnabled` from a temporary `NSEvent.addLocalMonitorForEvents(matching: .keyDown)` with an os `Logger`, read via `/usr/bin/log show --predicate 'subsystem == "…"'` (zsh's `log` builtin shadows it). Don't open menus while reproducing: opening one refreshes its items and hides the bug
 - Navigation that saves: ⌥⌘← / ⌥⌘→ store the selected variant, and opening a story project bumps `modifiedAt` (it reorders Recent Projects); put a variant back by stepping the other way
-- Computer use: the background `app_menu` refuses items whose key looks like a clipboard key (Validate ⇧⌘V), so press those keys with full-screen control. Full-screen tools are refused while the session still holds an app window, so call `app_release` first
+- Computer use: the background `app_menu` refuses items whose key looks like a clipboard key (Validate ⇧⌘V), so press those keys with full-screen control. Full-screen tools are refused while the session still holds an app window, so call `app_release` first. Background `app_type` can't write `ArtStyleField` (Project Settings → Art Style): click it with full-screen control, ⌘A, type, Tab. Multi-line `TextEditor`s (negative prompt) take `app_type` with `mode: replace`
 - Check a key that changes data (⌘↩, ⇧⌘A …) without pressing it: open its menu and read the item's title and enabled state (shared keys are under View; section items are disabled until their section is open). The accessibility tree doesn't expose whether a SwiftUI button is disabled
 
 ### Sandboxed Storage Location
@@ -358,6 +358,7 @@ The app is sandboxed. All file-based storage is under the container:
 ```
 NOT at `~/Library/Application Support/DrawThingsStudio/`. This is expected macOS sandbox behavior.
 - SwiftData store: `…/Data/Library/Application Support/DrawThingsStudio.store` (beside that folder, not `default.store`); inspect it read-only with `sqlite3 -readonly "file:<path>?mode=ro"` (tables `ZSTORYPROJECT`, …)
+  - Edits made in the app reach the file only on autosave, which can take a while: poll with an until-loop before deciding an edit didn't save
 - UserDefaults: `…/Data/Library/Preferences/tanque.org.DrawThingsStudio.plist`, shared by Debug builds even with `CFFIXED_USER_HOME`; read with `defaults read <plist> <key>`, but change settings through the running app's UI, not `defaults write` (the app's cached values overwrite it)
 
 ### gRPC Model Browsing
