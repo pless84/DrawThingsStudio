@@ -33,6 +33,12 @@ final class WorkflowBuilderViewModel: ObservableObject {
     /// Success message to display
     @Published var successMessage: String?
 
+    /// Last validation result, shown by the instruction list (set by the toolbar button and Workflow → Validate)
+    @Published var validationResult: ValidationResult?
+
+    /// Whether the validation panel is shown
+    @Published var showValidation: Bool = false
+
     /// Draw Things connection status
     @Published var connectionStatus: DrawThingsConnectionStatus = .disconnected
 
@@ -576,10 +582,13 @@ final class WorkflowBuilderViewModel: ObservableObject {
 
     // MARK: - Validation
 
-    /// Validate the current workflow
+    /// Validate the current workflow and show the result in the instruction list
+    @discardableResult
     func validate() -> ValidationResult {
-        let validator = StoryflowValidator()
-        return validator.validate(instructions: getInstructionDicts())
+        let result = StoryflowValidator().validate(instructions: getInstructionDicts())
+        validationResult = result
+        showValidation = true
+        return result
     }
 
     /// Check if workflow has any prompts

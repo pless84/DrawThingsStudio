@@ -263,4 +263,21 @@ final class KeyboardCommandTests: XCTestCase {
         XCTAssertEqual(StoryStudioViewModel.chapterTitle("", existing: 2), "Chapter 3")
         XCTAssertEqual(StoryStudioViewModel.chapterTitle("   ", existing: 0), "Chapter 1")
     }
+
+    // MARK: - Workflow → Validate
+
+    /// The menu item and the toolbar button share the view model's result, so ⇧⌘V shows the panel.
+    @MainActor
+    func testValidateStoresAndShowsTheResult() {
+        let viewModel = WorkflowBuilderViewModel()
+        viewModel.addInstruction(.prompt("A lighthouse"))
+        XCTAssertNil(viewModel.validationResult)
+        XCTAssertFalse(viewModel.showValidation)
+
+        let result = viewModel.validate()
+
+        XCTAssertTrue(viewModel.showValidation)
+        XCTAssertEqual(viewModel.validationResult?.errors.count, result.errors.count)
+        XCTAssertEqual(viewModel.validationResult?.warnings.count, result.warnings.count)
+    }
 }

@@ -150,7 +150,7 @@ struct WorkflowCommands: Commands {
         // Workflow menu
         CommandMenu("Workflow") {
             Button("Validate") {
-                _ = viewModel?.validate()
+                viewModel?.validate()
             }
             .keyboardShortcut(Shortcut.validate.keyboardShortcut)
             .disabled(viewModel?.instructions.isEmpty ?? true)
