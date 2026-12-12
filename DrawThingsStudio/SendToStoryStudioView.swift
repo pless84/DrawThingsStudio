@@ -284,8 +284,10 @@ struct SendToStoryStudioView: View {
                     sortOrder: project.characters.count
                 )
                 character.primaryReferenceImageData = imageData
-                character.project = project
                 modelContext.insert(character)
+                character.project = project
+                // Also into Character Studio, or linked to the character of that name there.
+                CharacterLibrary.addToLibrary(character, in: modelContext)
             } else if let character = selectedCharacter {
                 character.promptFragment = fragment
                 character.primaryReferenceImageData = imageData
