@@ -28,7 +28,8 @@ final class StoryImportViewModel: ObservableObject {
         "Western comic, bold inks, flat colors",
         "Illustrated comic, bold ink outlines, painterly cel shading, warm golden light, rich detail",
         "Graphic novel, painted",
-        "Webtoon, clean lineart, soft colors"
+        "Webtoon, clean lineart, soft colors",
+        "Photorealistic painterly digital illustration, soft painted rendering, no ink outlines, no line art, realistic skin texture, natural shadows, detailed backgrounds, softly blurred background, no lettering or panel borders"
     ]
 
     @Published var storyText = ""
