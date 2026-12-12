@@ -442,6 +442,33 @@ final class StoryImporterTests: XCTestCase {
         XCTAssertEqual(lines[2].kind, .shout)
     }
 
+    func testMakeProjectPutsNewCharactersIntoCharacterStudio() throws {
+        let ctx = try makeContext()
+        let project = draft(dialogue: []).makeProject(name: "P", artStyle: "", defaults: nil, in: ctx)
+        let mia = try XCTUnwrap(project.characters.first)
+        let library = CharacterLibrary.libraryCharacters(in: ctx)
+        XCTAssertEqual(library.count, 1)
+        let copy = try XCTUnwrap(library.first)
+        XCTAssertEqual(copy.name, "Mia Chen")
+        XCTAssertEqual(copy.promptFragment, "short black hair")
+        XCTAssertNil(copy.project)
+        XCTAssertEqual(mia.libraryCharacterId, copy.id)
+        XCTAssertEqual(project.characters.count, 1, "the Character Studio copy isn't part of the story")
+    }
+
+    func testMakeProjectLinksCharactersAlreadyInCharacterStudio() throws {
+        let ctx = try makeContext()
+        let existing = CharacterLibrary.newLibraryCharacter(name: "MIA CHEN ", in: ctx)
+        existing.promptFragment = "library look"
+        let project = draft(dialogue: []).makeProject(name: "P", artStyle: "", defaults: nil, in: ctx)
+        let mia = try XCTUnwrap(project.characters.first)
+        let library = CharacterLibrary.libraryCharacters(in: ctx)
+        XCTAssertEqual(library.map(\.id), [existing.id], "no duplicate in Character Studio")
+        XCTAssertEqual(mia.libraryCharacterId, existing.id)
+        XCTAssertEqual(existing.promptFragment, "library look", "the Character Studio character is unchanged")
+        XCTAssertEqual(mia.promptFragment, "short black hair", "the story keeps the imported description")
+    }
+
     func testFullNameMismatchDoesNotUseFirstWordFallback() throws {
         let ctx = try makeContext()
         let d = draft(dialogue: [

@@ -8,9 +8,10 @@
 import Foundation
 
 /// Builds the Draw Things request for a character reference image: the project's art style,
-/// a full-body reference framing and the character's description, in a portrait frame.
+/// a multi-view character sheet framing and the character's description, in a landscape frame.
 enum CharacterReference {
-    static let framing = "character reference sheet, full body, front view, neutral pose, plain background"
+    static let framing = "character reference sheet, character turnaround, full body front view, side view and back view, "
+        + "several facial expressions, same character in every view, neutral pose, plain white background"
 
     /// Art style, framing, then the character's prompt fragment, physical description, age,
     /// type and default clothing. Empty parts are left out.
@@ -37,12 +38,13 @@ enum CharacterReference {
             .joined(separator: ", ")
     }
 
-    /// A 2:3 portrait frame with about the pixel area of the project's output, in multiples of 64.
+    /// A 3:2 landscape frame, wide enough for several views side by side, with about the pixel
+    /// area of the project's output, in multiples of 64.
     static func dimensions(for project: StoryProject) -> (width: Int, height: Int) {
         let area = Double(max(project.outputWidth, 64) * max(project.outputHeight, 64))
-        let width = (area * 2 / 3).squareRoot()
+        let height = (area * 2 / 3).squareRoot()
         func snap(_ v: Double) -> Int { max(256, Int((v / 64).rounded()) * 64) }
-        return (snap(width), snap(width * 1.5))
+        return (snap(height * 1.5), snap(height))
     }
 
     /// Project model, sampler, steps, guidance, shift and refiner; the character's LoRA and

@@ -423,6 +423,45 @@ final class StoryStudioViewModel: ObservableObject {
         project.modifiedAt = Date()
     }
 
+    /// Default name of a character made with New Character in a story.
+    static let newCharacterName = "New Character"
+
+    /// The character New Character made, until its editor closes and it goes into Character Studio.
+    private(set) var newStoryCharacterID: UUID?
+
+    /// Adds an empty character to `project` and opens it in the character editor.
+    func newStoryCharacter(in project: StoryProject) {
+        guard let context = modelContext else {
+            assertionFailure("newStoryCharacter called before modelContext was set")
+            return
+        }
+        let nextOrder = (project.characters.map(\.sortOrder).max() ?? -1) + 1
+        let character = StoryCharacter(name: Self.newCharacterName, sortOrder: nextOrder)
+        context.insert(character)
+        character.project = project
+        project.characters.append(character)
+        project.modifiedAt = Date()
+        newStoryCharacterID = character.id
+        editingCharacter = character
+        showingCharacterEditor = true
+    }
+
+    /// When the character editor closes: refreshes the prompt and puts a character just made
+    /// with New Character into Character Studio (or links it to the one of that name there).
+    /// A character still called "New Character" or without a name is left out.
+    func characterEditorDidClose() {
+        updateAssembledPrompt()
+        guard let id = newStoryCharacterID else { return }
+        newStoryCharacterID = nil
+        guard let context = modelContext,
+              let character = selectedProject?.characters.first(where: { $0.id == id }),
+              character.modelContext != nil, !character.isDeleted,
+              character.libraryCharacterId == nil else { return }
+        let name = character.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != Self.newCharacterName else { return }
+        CharacterLibrary.addToLibrary(character, in: context)
+    }
+
     func deleteCharacter(_ character: StoryCharacter) {
         guard let context = modelContext, let project = selectedProject else { return }
         // SceneCharacterPresence stores characterId as a plain UUID (not a

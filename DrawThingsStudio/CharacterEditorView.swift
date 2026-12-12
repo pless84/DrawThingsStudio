@@ -42,6 +42,13 @@ struct CharacterEditorView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if isEmbedded {
+                        // Character Studio shows the reference large, as a character sheet.
+                        characterSheetView
+
+                        Divider()
+                    }
+
                     // Identity section
                     identitySection
 
@@ -79,8 +86,10 @@ struct CharacterEditorView: View {
             NeuSectionHeader("Identity", icon: "person.circle")
 
             HStack(alignment: .top, spacing: 20) {
-                // Reference image
-                referenceImageView
+                // Reference image (in Character Studio it's the character sheet above)
+                if !isEmbedded {
+                    referenceImageView
+                }
 
                 // Name and basic info
                 VStack(alignment: .leading, spacing: 12) {
@@ -158,17 +167,7 @@ struct CharacterEditorView: View {
                     .neuCard(cornerRadius: 12)
 
                 HStack(spacing: 6) {
-                    Button("Replace") {
-                        viewModel.importReferenceImage(for: character)
-                    }
-                    .font(.caption)
-                    .buttonStyle(NeumorphicPlainButtonStyle())
-
-                    Button("Remove") {
-                        character.primaryReferenceImageData = nil
-                    }
-                    .font(.caption)
-                    .buttonStyle(NeumorphicPlainButtonStyle())
+                    replaceRemoveButtons
                 }
             } else {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -189,17 +188,85 @@ struct CharacterEditorView: View {
                         viewModel.importReferenceImage(for: character)
                     }
 
-                Button("Import Image") {
-                    viewModel.importReferenceImage(for: character)
-                }
-                .font(.caption)
-                .buttonStyle(NeumorphicPlainButtonStyle())
-                .accessibilityIdentifier("characterEditor_importRef")
+                importButton
             }
 
             generateReferenceControls
         }
         .frame(width: 140)
+    }
+
+    /// Character Studio's reference: the character sheet across the full width of the pane.
+    private var characterSheetView: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NeuSectionHeader("Character Sheet", icon: "person.crop.rectangle.stack")
+
+            if let refData = character.primaryReferenceImageData,
+               let nsImage = NSImage(data: refData) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: .infinity, maxHeight: 560)
+                    .accessibilityLabel("Character sheet for \(character.name.isEmpty ? "this character" : character.name)")
+                    .accessibilityIdentifier("characterEditor_characterSheet")
+            } else {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.neuBackground.opacity(0.5))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 280)
+                    .overlay(
+                        VStack(spacing: 8) {
+                            Image(systemName: "person.crop.rectangle.stack")
+                                .font(.system(size: 36))
+                                .foregroundColor(.neuTextSecondary)
+                            Text("Generate a character sheet, or import an image")
+                                .font(.callout)
+                                .foregroundColor(.neuTextSecondary)
+                        }
+                    )
+                    .neuInset(cornerRadius: 12)
+                    .onTapGesture {
+                        viewModel.importReferenceImage(for: character)
+                    }
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                if character.primaryReferenceImageData != nil {
+                    replaceRemoveButtons
+                } else {
+                    importButton
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    generateReferenceControls
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var replaceRemoveButtons: some View {
+        Button("Replace") {
+            viewModel.importReferenceImage(for: character)
+        }
+        .font(.caption)
+        .buttonStyle(NeumorphicPlainButtonStyle())
+
+        Button("Remove") {
+            character.primaryReferenceImageData = nil
+        }
+        .font(.caption)
+        .buttonStyle(NeumorphicPlainButtonStyle())
+    }
+
+    private var importButton: some View {
+        Button("Import Image") {
+            viewModel.importReferenceImage(for: character)
+        }
+        .font(.caption)
+        .buttonStyle(NeumorphicPlainButtonStyle())
+        .accessibilityIdentifier("characterEditor_importRef")
     }
 
     private var isGeneratingThisReference: Bool {
@@ -255,8 +322,8 @@ struct CharacterEditorView: View {
     /// Why Generate is unavailable right now (nil = available).
     private var generateHelp: String {
         let text = character.project == nil
-            ? "Generate a full-body reference image in the chosen story's art style with Draw Things"
-            : "Generate a full-body reference image in the project's art style with Draw Things"
+            ? "Generate a character sheet (front, side and back views) in the chosen story's art style with Draw Things"
+            : "Generate a character sheet (front, side and back views) in the project's art style with Draw Things"
         // The shortcut works in Character Studio, where the editor is embedded.
         return isEmbedded ? Shortcut.generateReference.tooltip(text) : text
     }

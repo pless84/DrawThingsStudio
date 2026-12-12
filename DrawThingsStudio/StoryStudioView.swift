@@ -63,7 +63,7 @@ struct StoryStudioView: View {
         .sheet(isPresented: $showingImportSheet) {
             StoryImportSheet { project in viewModel.selectProject(project) }
         }
-        .sheet(isPresented: $viewModel.showingCharacterEditor, onDismiss: viewModel.updateAssembledPrompt) {
+        .sheet(isPresented: $viewModel.showingCharacterEditor, onDismiss: viewModel.characterEditorDidClose) {
             if let character = viewModel.editingCharacter {
                 CharacterEditorView(character: character, viewModel: viewModel)
             }
@@ -502,11 +502,7 @@ struct StoryStudioView: View {
                 Spacer()
                 Menu {
                     Button("New Character") {
-                        let character = StoryCharacter(name: "New Character", sortOrder: project.characters.count)
-                        character.project = project
-                        project.characters.append(character)
-                        viewModel.editingCharacter = character
-                        viewModel.showingCharacterEditor = true
+                        viewModel.newStoryCharacter(in: project)
                     }
                     .accessibilityIdentifier("storyStudio_newCharacter")
                     Section("From Character Studio") {

@@ -732,7 +732,8 @@ struct StoryImporter {
 extension ImportDraft {
     static let comicNegativePrompt = "text, speech bubble, watermark, letters"
 
-    /// Builds and inserts a StoryProject (characters, settings, chapters, one scene per panel).
+    /// Builds and inserts a StoryProject (characters, settings, chapters, one scene per panel), and
+    /// puts its characters into Character Studio.
     /// Objects are inserted into `context` before relationships are set (SwiftData 1.0 requirement).
     @MainActor func makeProject(name: String, artStyle: String, defaults: StoryProject?, in context: ModelContext) -> StoryProject {
         let negative: String
@@ -768,6 +769,11 @@ extension ImportDraft {
             context.insert(c)
             c.project = project
             storyCharacters.append(c)
+        }
+        // Each character also goes into Character Studio, or is linked to the one of that name
+        // already there, so imported casts are reusable in other stories.
+        for character in storyCharacters {
+            CharacterLibrary.addToLibrary(character, in: context)
         }
 
         // Settings

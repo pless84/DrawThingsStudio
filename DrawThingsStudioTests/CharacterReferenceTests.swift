@@ -80,16 +80,16 @@ final class CharacterReferenceTests: XCTestCase {
         XCTAssertEqual(CharacterReference.negativePrompt(for: StoryCharacter(name: "X"), project: StoryProject(name: "P")), "")
     }
 
-    func testDimensionsArePortraitTwoByThreeNearTheProjectArea() {
+    func testDimensionsAreLandscapeThreeByTwoNearTheProjectArea() {
         let (_, project) = makeCharacter()
         let size = CharacterReference.dimensions(for: project)
-        XCTAssertEqual(size.width, 832)
-        XCTAssertEqual(size.height, 1280)
+        XCTAssertEqual(size.width, 1280)
+        XCTAssertEqual(size.height, 832)
         project.outputWidth = 512; project.outputHeight = 512
         let small = CharacterReference.dimensions(for: project)
-        XCTAssertEqual(small.width, 448)
-        XCTAssertEqual(small.height, 640)
-        XCTAssertEqual(small.width % 64, 0)
+        XCTAssertEqual(small.width, 640)
+        XCTAssertEqual(small.height, 448)
+        XCTAssertEqual(small.height % 64, 0)
     }
 
     func testConfigUsesProjectSettingsAndCharacterLoRAAndSeed() {
@@ -111,8 +111,8 @@ final class CharacterReferenceTests: XCTestCase {
         XCTAssertEqual(config.strength, 1.0)
         XCTAssertEqual(config.batchCount, 1)
         XCTAssertEqual(config.batchSize, 1)
-        XCTAssertEqual(config.width, 832)
-        XCTAssertEqual(config.height, 1280)
+        XCTAssertEqual(config.width, 1280)
+        XCTAssertEqual(config.height, 832)
     }
 
     func testConfigWithoutSeedOrLoRAIsRandomAndPlain() {
