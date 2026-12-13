@@ -60,10 +60,6 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
             }
         }
 
-        guard let client = client else {
-            throw DrawThingsError.connectionFailed("No gRPC client available")
-        }
-
         // Convert our config to DrawThingsConfiguration
         let grpcConfig = convertConfig(config)
         RequestLogger.shared.logGRPCRequest(config: grpcConfig, prompt: prompt, negativePrompt: config.negativePrompt)
@@ -74,14 +70,26 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
         logger.info("Starting \(isImg2Img ? "img2img" : "txt2img") generation")
 
         do {
-            // Generate the image - pass source image and mask if provided
-            let images = try await client.generateImage(
+            // The service-level call is what DrawThingsClient.generateImage wraps; it also
+            // takes hints, which carry the moodboard.
+            let service = try grpcService()
+            let configData = try grpcConfig.toFlatBufferData()
+            let imageData = try sourceImage.map { try ImageHelpers.imageToDTTensor($0, forceRGB: true) }
+            let maskData = try mask.map { try ImageHelpers.imageToDTTensor($0, forceRGB: true) }
+            let hints = try Self.moodboardHints(config.moodboard)
+            if !hints.isEmpty {
+                logger.info("Sending \(config.moodboard.count) moodboard reference(s)")
+            }
+
+            let results = try await service.generateImage(
                 prompt: prompt,
                 negativePrompt: config.negativePrompt,
-                configuration: grpcConfig,
-                image: sourceImage,
-                mask: mask
+                configuration: configData,
+                image: imageData,
+                mask: maskData,
+                hints: hints
             )
+            let images = try results.map { try ImageHelpers.dtTensorToImage($0) }
 
             onProgress?(.complete)
 
@@ -179,7 +187,55 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
         return []
     }
 
+    // MARK: - Moodboard
+
+    /// Longest side a reference image is sent at; Draw Things scales moodboard images down
+    /// anyway, and a full-size Float16 tensor of a large sheet is tens of megabytes.
+    static let moodboardMaxSide: CGFloat = 1024
+
+    /// One "shuffle" hint holding every reference with its weight, as Draw Things' own moodboard does.
+    /// Unreadable images are skipped.
+    static func moodboardHints(_ references: [DrawThingsGenerationConfig.MoodboardReference]) throws -> [HintProto] {
+        let tensors: [TensorAndWeight] = try references.compactMap { ref in
+            guard let image = NSImage(data: ref.imageData) else { return nil }
+            var entry = TensorAndWeight()
+            entry.tensor = try ImageHelpers.imageToDTTensor(scaledForMoodboard(image), forceRGB: true)
+            entry.weight = Float(ref.weight)
+            return entry
+        }
+        guard !tensors.isEmpty else { return [] }
+        var hint = HintProto()
+        hint.hintType = "shuffle"
+        hint.tensors = tensors
+        return [hint]
+    }
+
+    /// `image` scaled so its longest side is at most `moodboardMaxSide` pixels (exact pixels,
+    /// independent of the screen's backing scale).
+    static func scaledForMoodboard(_ image: NSImage) -> NSImage {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let longest = CGFloat(max(cg.width, cg.height))
+        guard longest > moodboardMaxSide else { return image }
+        let scale = moodboardMaxSide / longest
+        let width = max(1, Int((CGFloat(cg.width) * scale).rounded()))
+        let height = max(1, Int((CGFloat(cg.height) * scale).rounded()))
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = ctx.makeImage() else { return image }
+        return NSImage(cgImage: scaled, size: NSSize(width: width, height: height))
+    }
+
     // MARK: - Echo
+
+    private func grpcService() throws -> DrawThingsService {
+        if let service { return service }
+        let created = try DrawThingsService(address: "\(host):\(port)", useTLS: true)
+        service = created
+        return created
+    }
 
     private var cachedEchoReply: EchoReply?
 
@@ -188,14 +244,7 @@ final class DrawThingsGRPCClient: DrawThingsProvider {
             return cached
         }
 
-        let address = "\(host):\(port)"
-        if service == nil {
-            service = try DrawThingsService(address: address, useTLS: true)
-        }
-        guard let service = service else {
-            throw DrawThingsError.connectionFailed("Failed to create gRPC service")
-        }
-
+        let service = try grpcService()
         let reply = try await service.echo()
         cachedEchoReply = reply
         logger.debug("Echo response received: files=\(reply.files.count), hasOverride=\(reply.hasOverride)")

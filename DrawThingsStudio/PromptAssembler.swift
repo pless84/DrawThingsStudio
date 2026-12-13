@@ -18,6 +18,11 @@ struct AssembledPrompt {
     let loras: [(file: String, weight: Double)]
     let sourceImage: Data?
 
+    /// Character, appearance and setting reference images paired with their weights.
+    var moodboardReferences: [DrawThingsGenerationConfig.MoodboardReference] {
+        zip(moodboardImages, moodboardWeights).map { .init(imageData: $0, weight: $1) }
+    }
+
     /// Convert to a DrawThingsGenerationConfig with project defaults
     func toGenerationConfig(project: StoryProject, scene: StoryScene) -> DrawThingsGenerationConfig {
         // Panel-size-aware dimensions only when the scene has an explicit size hint and no
@@ -57,6 +62,7 @@ struct AssembledPrompt {
             config.refinerStart = Double(project.baseRefinerStart ?? 0.7)
         }
         config.clipSkip = project.baseClipSkip
+        config.moodboard = moodboardReferences
 
         return config
     }
