@@ -92,6 +92,9 @@ final class DrawThingsHTTPClient: DrawThingsProvider {
         onProgress: ((GenerationProgress) -> Void)?
     ) async throws -> [NSImage] {
         onProgress?(.starting)
+        if !config.moodboard.isEmpty {
+            logger.info("HTTP API has no moodboard; \(config.moodboard.count) reference image(s) not sent (use gRPC)")
+        }
 
         // Use img2img endpoint if source image provided, otherwise txt2img
         let isImg2Img = sourceImage != nil

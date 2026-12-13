@@ -89,6 +89,20 @@ struct DrawThingsGenerationConfig: Codable {
     /// CLIP layers to skip (1 = none). nil leaves Draw Things' default of 1.
     /// SD 1.x/SDXL only; Illustrious/Pony-based SDXL models expect 2.
     var clipSkip: Int?
+    /// Reference images sent as Draw Things' moodboard (gRPC "shuffle" hint). Not encoded:
+    /// configs are written to image sidecars and presets, where image bytes don't belong.
+    var moodboard: [MoodboardReference] = []
+
+    struct MoodboardReference {
+        var imageData: Data
+        var weight: Double
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case width, height, steps, guidanceScale, seed, seedMode, sampler, model, shift, strength
+        case stochasticSamplingGamma, batchSize, batchCount, negativePrompt, loras
+        case resolutionDependentShift, cfgZeroStar, refinerModel, refinerStart, clipSkip
+    }
 
     /// Valid CLIP Skip values (SDXL's CLIP-L has 12 layers).
     static let clipSkipRange = 1...12
