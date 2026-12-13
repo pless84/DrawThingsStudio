@@ -205,18 +205,18 @@ struct StoryStudioView: View {
 
             if viewModel.studioMode == .comic, let comicVM {
                 // Comic mode: page thumbnails | page editor | inspector
-                ComicLayoutView(vm: comicVM)
+                withScript(ComicLayoutView(vm: comicVM))
                     .frame(minWidth: 760)
             } else if let scene = viewModel.selectedScene {
                 // Column 2: Scene Editor
-                SceneEditorView(
+                withScript(SceneEditorView(
                     scene: scene,
                     project: project,
                     viewModel: viewModel
-                )
+                ))
                 .frame(minWidth: 350, idealWidth: 450)
             } else {
-                noSceneSelectedView
+                withScript(noSceneSelectedView)
                     .frame(minWidth: 350, idealWidth: 450)
             }
 
@@ -224,6 +224,23 @@ struct StoryStudioView: View {
                 // Column 3: Preview & Generation
                 previewColumn(project: project)
                     .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
+            }
+        }
+    }
+
+    /// The centre column's content with the Script panel beside it when shown. The panel lives
+    /// inside the column, not as a split-view column of its own: inserting an `HSplitView` column
+    /// squeezes the others to their minimum and pushes the preview column out of the window.
+    private func withScript<Content: View>(_ content: Content) -> some View {
+        HStack(spacing: 0) {
+            // The editor keeps the width its content needs; the script takes what is left.
+            content
+                .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                .layoutPriority(1)
+            if viewModel.showingScript, let chapter = viewModel.scriptChapter {
+                Divider()
+                ChapterScriptView(chapter: chapter) { viewModel.showingScript = false }
+                    .frame(minWidth: 220, maxWidth: 380)
             }
         }
     }
@@ -277,6 +294,16 @@ struct StoryStudioView: View {
                     .help("Project settings")
                     .accessibilityLabel("Project settings")
                     .accessibilityIdentifier("storyStudio_projectSettings")
+
+                    Button(action: { viewModel.showingScript.toggle() }) {
+                        Image(systemName: "doc.text")
+                            .foregroundColor(viewModel.showingScript ? .neuAccent : .neuTextSecondary)
+                    }
+                    .buttonStyle(NeumorphicIconButtonStyle())
+                    .help(viewModel.showingScript ? "Hide original script" : "Show original script")
+                    .accessibilityLabel(viewModel.showingScript ? "Hide original script" : "Show original script")
+                    .accessibilityAddTraits(viewModel.showingScript ? .isSelected : [])
+                    .accessibilityIdentifier("storyStudio.toggleScript")
 
                     Button(action: {
                         viewModel.selectedProject = nil

@@ -24,6 +24,13 @@ final class StoryStudioViewModel: ObservableObject {
     /// Story Studio's centre and right columns: scene editing, or the comic page layout.
     enum StudioMode { case scenes, comic }
     @Published var studioMode: StudioMode = .scenes
+    /// Shows the Script column (the chapter's original story text) beside the editor.
+    @Published var showingScript = false
+
+    /// The chapter the Script column shows: the selected scene's chapter, else the selected chapter.
+    var scriptChapter: StoryChapter? {
+        selectedScene?.chapter ?? selectedChapter ?? selectedProject?.sortedChapters.first
+    }
 
     // Changing the selected project, chapter or scene clears the neutral `statusMessage`
     // (it describes the previous selection); re-selecting the same item keeps it.

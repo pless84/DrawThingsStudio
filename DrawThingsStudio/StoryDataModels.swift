@@ -273,6 +273,8 @@ class StoryChapter {
     var title: String
     var chapterDescription: String?
     var sortOrder: Int
+    /// The chapter's original story text, kept for reference (set on import; editable in the Script panel).
+    var scriptText: String?
 
     // Relationships
     var project: StoryProject?
