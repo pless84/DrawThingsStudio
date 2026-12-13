@@ -225,14 +225,8 @@ struct SceneEditorView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 // Character avatar
-                if let character = character,
-                   let refData = character.primaryReferenceImageData,
-                   let nsImage = NSImage(data: refData) {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 28, height: 28)
-                        .clipShape(Circle())
+                if let character {
+                    CharacterThumbnail(character: character, size: 28)
                 } else {
                     Circle()
                         .fill(Color.neuAccent.opacity(0.2))

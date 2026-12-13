@@ -76,8 +76,10 @@ final class CharacterReferenceTests: XCTestCase {
 
     func testNegativePromptCombinesProjectAndCharacter() {
         let (character, project) = makeCharacter()
-        XCTAssertEqual(CharacterReference.negativePrompt(for: character, project: project), "blurry, glasses")
-        XCTAssertEqual(CharacterReference.negativePrompt(for: StoryCharacter(name: "X"), project: StoryProject(name: "P")), "")
+        XCTAssertEqual(CharacterReference.negativePrompt(for: character, project: project),
+                       "\(CharacterReference.negativeFraming), blurry, glasses")
+        XCTAssertEqual(CharacterReference.negativePrompt(for: StoryCharacter(name: "X"), project: StoryProject(name: "P")),
+                       CharacterReference.negativeFraming)
     }
 
     func testDimensionsAreLandscapeThreeByTwoNearTheProjectArea() {
@@ -105,7 +107,7 @@ final class CharacterReferenceTests: XCTestCase {
         XCTAssertEqual(config.seed, 42)
         XCTAssertEqual(config.loras.map(\.file), ["mia.safetensors"])
         XCTAssertEqual(config.loras.first?.weight, 0.6)
-        XCTAssertEqual(config.negativePrompt, "blurry, glasses")
+        XCTAssertEqual(config.negativePrompt, "\(CharacterReference.negativeFraming), blurry, glasses")
         XCTAssertEqual(config.refinerModel, "refiner.ckpt")
         XCTAssertEqual(config.refinerStart, 0.8, accuracy: 0.001)
         XCTAssertEqual(config.strength, 1.0)

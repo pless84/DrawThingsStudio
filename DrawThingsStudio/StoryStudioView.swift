@@ -558,24 +558,7 @@ struct StoryStudioView: View {
 
             ForEach(project.characters.sorted(by: { $0.sortOrder < $1.sortOrder })) { character in
                 HStack(spacing: 8) {
-                    if let refData = character.primaryReferenceImageData,
-                       let nsImage = NSImage(data: refData) {
-                        Image(nsImage: nsImage)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 24, height: 24)
-                            .clipShape(Circle())
-                    } else {
-                        Circle()
-                            .fill(Color.neuAccent.opacity(0.2))
-                            .frame(width: 24, height: 24)
-                            .overlay(
-                                Text(String(character.name.prefix(1)).uppercased())
-                                    .font(.caption2)
-                                    .fontWeight(.bold)
-                                    .foregroundColor(.neuAccent)
-                            )
-                    }
+                    CharacterThumbnail(character: character, size: 24)
 
                     Text(character.name)
                         .font(.caption)
