@@ -51,6 +51,8 @@ final class StoryStudioViewModel: ObservableObject {
     @Published var showingNewProjectSheet = false
     @Published var showingNewChapterSheet = false
     @Published var showingProjectSettings = false
+    /// "Add Chapters from Story…" sheet for the selected project.
+    @Published var showingChapterImport = false
     @Published var editingCharacter: StoryCharacter?
     @Published var editingSetting: StorySetting?
 
@@ -272,6 +274,15 @@ final class StoryStudioViewModel: ObservableObject {
     }
 
     // MARK: - Chapter Management
+
+    /// After "Add Chapters from Story…": opens the first chapter of `project` whose id is not in `existing`.
+    func selectFirstChapter(of project: StoryProject, notIn existing: Set<UUID>) {
+        guard selectedProject?.id == project.id,
+              let chapter = project.sortedChapters.first(where: { !existing.contains($0.id) }) else { return }
+        selectedChapter = chapter
+        selectedScene = chapter.sortedScenes.first
+        updateAssembledPrompt()
+    }
 
     /// The title for a new chapter: what the user typed, trimmed, else "Chapter <n>".
     static func chapterTitle(_ typed: String, existing count: Int) -> String {

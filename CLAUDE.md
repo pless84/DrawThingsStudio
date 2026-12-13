@@ -114,6 +114,7 @@ Open in Xcode for development: `open DrawThingsStudio.xcodeproj`
 
 ### Story Studio: Comic workflow
 - **Import:** "New Comic from Story…" (`StoryImporter` / `StoryImportView`) turns pasted or file text into chapters, scenes, characters, structured dialogue (`StoryScene.dialogueLines`, JSON in `dialogueLinesJSON`) and narration, via the selected LLM provider
+- **Add chapters:** "Add Chapters from Story…" (navigator Chapters header, File menu) runs the same import into the open project (`StoryImportSheet(target:)`): the project's cast is passed as `known`, so the draft lists only new characters/locations; `ImportDraft.appendChapters` adds chapters after the existing ones and reuses characters/settings by case-insensitive name
 - **Generate & approve:** panel size hints (`full`/`half`/`quarter`/`wide`) set generation dimensions (`PanelSizing`); "Generate chapter" / "Generate all ungenerated" batch-generate scenes without variants; approve one variant per scene
 - **Scenes | Comic switch** in the navigator header. Comic mode replaces the centre/right columns with `ComicLayoutView`: page thumbnails | WYSIWYG page editor | inspector
 - **Auto-layout** (`ComicLayoutViewModel.autoLayoutChapter`) places approved, unplaced scenes onto new pages (templates in `ComicLayoutTemplates.swift`, planner in `ComicAutoLayout.swift`); never deletes user pages; idempotent. Unapproved scenes stay in the tray

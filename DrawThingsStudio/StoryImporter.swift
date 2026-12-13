@@ -624,17 +624,20 @@ struct StoryImporter {
     /// Reads the whole story (in `StoryImportPrompts.castWindows`) and merges what each window finds;
     /// the first entry of a (case-insensitive) name wins. A window that fails is skipped; the pass
     /// throws only when every window failed. `onWindowDone(n)` fires after each window.
-    func castPass(story: String, lorebook: String?,
+    /// `known` is the cast of the project being added to: it is shown to the model as already listed and
+    /// never returned, so the result holds only new characters and locations.
+    func castPass(story: String, lorebook: String?, known: Cast = ([], []),
                   onWindowDone: (Int) -> Void = { _ in }) async throws -> Cast {
-        try await castPass(windows: StoryImportPrompts.castWindows(story), lorebook: lorebook,
+        try await castPass(windows: StoryImportPrompts.castWindows(story), lorebook: lorebook, known: known,
                            onWindowDone: onWindowDone).cast
     }
 
     /// `failedWindows` counts the windows that were skipped because their request failed.
-    private func castPass(windows: [String], lorebook: String?,
+    private func castPass(windows: [String], lorebook: String?, known: Cast,
                           onWindowDone: (Int) -> Void) async throws -> (cast: Cast, failedWindows: Int) {
         var cast: Cast = ([], [])
-        var seenCharacters = Set<String>(), seenSettings = Set<String>()
+        var seenCharacters = Set(known.characters.map { Self.nameKey($0.name) })
+        var seenSettings = Set(known.settings.map { Self.nameKey($0.name) })
         var firstError: Error?
         var succeeded = false
         var failedWindows = 0
@@ -643,7 +646,9 @@ struct StoryImporter {
             do {
                 let response = try await requestJSON(
                     CastResponse.self,
-                    prompt: StoryImportPrompts.cast(story: window, lorebook: lorebook, known: cast))
+                    prompt: StoryImportPrompts.cast(story: window, lorebook: lorebook,
+                                                    known: (known.characters + cast.characters,
+                                                            known.settings + cast.settings)))
                 succeeded = true
                 for c in response.characters {
                     let key = Self.nameKey(c.name)
@@ -686,7 +691,10 @@ struct StoryImporter {
 
     /// Full import. `onProgress(done, total)` fires after each cast window and after each chapter;
     /// total = cast windows + chapters.
+    /// To add chapters to an existing project, pass its cast as `known` (the draft then lists only new
+    /// characters and locations, while panels may use both) and its chapter count + 1 as `firstChapterNumber`.
     func importStory(_ story: String, lorebook: String?, artStyle: String,
+                     known: Cast = ([], []), firstChapterNumber: Int = 1,
                      onProgress: @MainActor (Int, Int) -> Void) async throws -> ImportDraft {
         guard !story.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw StoryImportError.emptyStory
@@ -696,9 +704,11 @@ struct StoryImporter {
         let windows = StoryImportPrompts.castWindows(story)
         let total = windows.count + chunks.count
 
-        let (cast, failedCastParts) = try await castPass(windows: windows, lorebook: lorebook) { done in
+        let (cast, failedCastParts) = try await castPass(windows: windows, lorebook: lorebook, known: known) { done in
             onProgress(done, total)
         }
+        let allCharacters = known.characters + cast.characters
+        let allSettings = known.settings + cast.settings
 
         // A chapter that fails is kept (no panels, `failure` set) so the finished ones are not lost;
         // it can be re-run from the review. Only when every chapter failed does the import throw.
@@ -709,7 +719,7 @@ struct StoryImporter {
             var chapter: DraftChapter
             do {
                 chapter = try await breakdown(chapterTitle: chunk.title, text: chunk.text,
-                                              characters: cast.characters, settings: cast.settings,
+                                              characters: allCharacters, settings: allSettings,
                                               artStyle: artStyle)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw error }
@@ -717,7 +727,7 @@ struct StoryImporter {
                 chapter = DraftChapter(title: chunk.title ?? "", sourceText: chunk.text, panels: [],
                                        failure: error.localizedDescription)
             }
-            if chapter.title.trimmingCharacters(in: .whitespaces).isEmpty { chapter.title = "Chapter \(i + 1)" }
+            if chapter.title.trimmingCharacters(in: .whitespaces).isEmpty { chapter.title = "Chapter \(firstChapterNumber + i)" }
             chapters.append(chapter)
             onProgress(windows.count + i + 1, total)
         }
@@ -754,10 +764,25 @@ extension ImportDraft {
             project.baseShift = d.baseShift
         }
         context.insert(project)
+        addContent(to: project, in: context)
+        return project
+    }
 
-        // Characters (first occurrence of a case-insensitive name wins)
-        var storyCharacters: [StoryCharacter] = []
-        var seenNames = Set<String>()
+    /// Adds the draft's chapters after `project`'s existing ones. Characters and locations already in the
+    /// project (same case-insensitive name) are reused, not duplicated; new characters also go into
+    /// Character Studio. Nothing already in the project is changed.
+    @MainActor func appendChapters(to project: StoryProject, in context: ModelContext) {
+        addContent(to: project, in: context)
+        project.modifiedAt = Date()
+    }
+
+    /// Shared by `makeProject` (empty project) and `appendChapters`.
+    @MainActor private func addContent(to project: StoryProject, in context: ModelContext) {
+        // Characters: existing ones first; a draft character of the same (case-insensitive) name reuses it.
+        var storyCharacters = project.characters.sorted { $0.sortOrder < $1.sortOrder }
+        var seenNames = Set(storyCharacters.map { Self.key($0.name) })
+        var nextCharacterOrder = (storyCharacters.map(\.sortOrder).max() ?? -1) + 1
+        var newCharacters: [StoryCharacter] = []
         for draft in characters {
             let key = Self.key(draft.name)
             guard !key.isEmpty, seenNames.insert(key).inserted else { continue }
@@ -765,20 +790,26 @@ extension ImportDraft {
                                    promptFragment: draft.promptFragment,
                                    physicalDescription: draft.physicalDescription,
                                    clothingDefault: draft.clothingDefault,
-                                   sortOrder: storyCharacters.count)
+                                   sortOrder: nextCharacterOrder)
+            nextCharacterOrder += 1
             context.insert(c)
             c.project = project
             storyCharacters.append(c)
+            newCharacters.append(c)
         }
-        // Each character also goes into Character Studio, or is linked to the one of that name
+        // Each new character also goes into Character Studio, or is linked to the one of that name
         // already there, so imported casts are reusable in other stories.
-        for character in storyCharacters {
+        for character in newCharacters {
             CharacterLibrary.addToLibrary(character, in: context)
         }
 
         // Settings
         var settingByKey: [String: StorySetting] = [:]
-        var settingCount = 0
+        for existing in project.settings {
+            let key = Self.key(existing.name)
+            if !key.isEmpty, settingByKey[key] == nil { settingByKey[key] = existing }
+        }
+        var settingCount = (project.settings.map(\.sortOrder).max() ?? -1) + 1
         for draft in settings {
             let key = Self.key(draft.name)
             guard !key.isEmpty, settingByKey[key] == nil else { continue }
@@ -802,9 +833,10 @@ extension ImportDraft {
             return storyCharacters.first(where: { Self.firstWord(Self.key($0.name)) == k })
         }
 
-        // Chapters & scenes
+        // Chapters & scenes, after any existing chapters
+        let firstChapterOrder = (project.chapters.map(\.sortOrder).max() ?? -1) + 1
         for (ci, draftChapter) in chapters.enumerated() {
-            let chapter = StoryChapter(title: draftChapter.title, sortOrder: ci)
+            let chapter = StoryChapter(title: draftChapter.title, sortOrder: firstChapterOrder + ci)
             context.insert(chapter)
             chapter.project = project
             let script = draftChapter.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -840,7 +872,6 @@ extension ImportDraft {
                 }
             }
         }
-        return project
     }
 
     private static func key(_ s: String) -> String {

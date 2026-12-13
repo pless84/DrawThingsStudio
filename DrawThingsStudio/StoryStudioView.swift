@@ -13,6 +13,8 @@ struct StoryStudioView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
     @State private var showingImportSheet = false
+    /// Chapters of the selected project when "Add Chapters from Story…" opened, to select the first added one.
+    @State private var chapterIDsBeforeImport: Set<UUID> = []
     @State private var comicVM: ComicLayoutViewModel?
     /// Project waiting for the delete confirmation.
     @State private var projectToDelete: StoryProject?
@@ -62,6 +64,16 @@ struct StoryStudioView: View {
         }
         .sheet(isPresented: $showingImportSheet) {
             StoryImportSheet { project in viewModel.selectProject(project) }
+        }
+        .onChange(of: viewModel.showingChapterImport) { _, showing in
+            if showing { chapterIDsBeforeImport = Set(viewModel.selectedProject?.chapters.map(\.id) ?? []) }
+        }
+        .sheet(isPresented: $viewModel.showingChapterImport) {
+            if let project = viewModel.selectedProject {
+                StoryImportSheet(target: project) { project in
+                    viewModel.selectFirstChapter(of: project, notIn: chapterIDsBeforeImport)
+                }
+            }
         }
         .sheet(isPresented: $viewModel.showingCharacterEditor, onDismiss: viewModel.characterEditorDidClose) {
             if let character = viewModel.editingCharacter {
@@ -409,6 +421,15 @@ struct StoryStudioView: View {
                 .buttonStyle(NeumorphicIconButtonStyle())
                 .help(Shortcut.newChapter.tooltip("New chapter"))
                 .accessibilityIdentifier("storyStudio_addChapter")
+
+                Button(action: { viewModel.showingChapterImport = true }) {
+                    Image(systemName: "text.book.closed")
+                        .font(.caption)
+                }
+                .buttonStyle(NeumorphicIconButtonStyle())
+                .help("Add chapters from story…")
+                .accessibilityLabel("Add chapters from story")
+                .accessibilityIdentifier("storyStudio_addChaptersFromStory")
             }
             .padding(.horizontal, 12)
 
