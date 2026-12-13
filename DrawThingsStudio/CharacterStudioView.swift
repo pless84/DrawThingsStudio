@@ -309,28 +309,41 @@ struct CharacterStudioView: View {
     }
 }
 
-/// Round reference-image thumbnail, or the name's initial.
+/// A round avatar: the character's reference image cropped to a face (`CharacterAvatar`),
+/// or the initial while there is no image or the crop is still being made.
 struct CharacterThumbnail: View {
     let character: StoryCharacter
     var size: CGFloat = 24
+    @State private var avatar: NSImage?
 
     var body: some View {
-        if let data = character.primaryReferenceImageData, let image = NSImage(data: data) {
-            Image(nsImage: image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size, height: size)
-                .clipShape(Circle())
-        } else {
-            Circle()
-                .fill(Color.neuAccent.opacity(0.2))
-                .frame(width: size, height: size)
-                .overlay(
-                    Text(String(character.name.prefix(1)).uppercased())
-                        .font(size > 30 ? .callout : .caption2)
-                        .fontWeight(.bold)
-                        .foregroundColor(.neuAccent)
-                )
+        let data = character.primaryReferenceImageData
+        Group {
+            if let data, let image = CharacterAvatar.cached(for: data) ?? avatar {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                initial
+            }
         }
+        .task(id: data.map(CharacterAvatar.cacheKey(for:))) {
+            avatar = nil
+            if let data { avatar = await CharacterAvatar.avatar(for: data) }
+        }
+    }
+
+    private var initial: some View {
+        Circle()
+            .fill(Color.neuAccent.opacity(0.2))
+            .frame(width: size, height: size)
+            .overlay(
+                Text(String(character.name.prefix(1)).uppercased())
+                    .font(size > 30 ? .callout : .caption2)
+                    .fontWeight(.bold)
+                    .foregroundColor(.neuAccent)
+            )
     }
 }

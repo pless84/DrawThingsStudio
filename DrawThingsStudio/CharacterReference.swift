@@ -10,8 +10,14 @@ import Foundation
 /// Builds the Draw Things request for a character reference image: the project's art style,
 /// a multi-view character sheet framing and the character's description, in a landscape frame.
 enum CharacterReference {
-    static let framing = "character reference sheet, character turnaround, full body front view, side view and back view, "
-        + "several facial expressions, same character in every view, neutral pose, plain white background"
+    /// Asks for a fixed set of four views in one row. Asking for "several facial expressions"
+    /// as well made models fill the gaps with floating heads and repeat views to fill the width.
+    static let framing = "character reference sheet, character turnaround, one row of four full body views "
+        + "of the same character: front view, left side view, right side view, back view, evenly spaced, "
+        + "nothing between the views, neutral standing pose, plain white background"
+
+    /// Kept out of every reference sheet, before the project's and the character's own negatives.
+    static let negativeFraming = "floating heads, extra faces, close-up portraits, duplicate views, cropped figures"
 
     /// Art style, framing, then the character's prompt fragment, physical description, age,
     /// type and default clothing. Empty parts are left out.
@@ -30,9 +36,9 @@ enum CharacterReference {
         .joined(separator: ", ")
     }
 
-    /// The project's negative prompt plus the character's own.
+    /// The sheet's own negatives, the project's negative prompt and the character's own.
     static func negativePrompt(for character: StoryCharacter, project: StoryProject) -> String {
-        [project.baseNegativePrompt, character.negativePromptFragment]
+        [negativeFraming, project.baseNegativePrompt, character.negativePromptFragment]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
