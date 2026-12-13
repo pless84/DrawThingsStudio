@@ -807,6 +807,8 @@ extension ImportDraft {
             let chapter = StoryChapter(title: draftChapter.title, sortOrder: ci)
             context.insert(chapter)
             chapter.project = project
+            let script = draftChapter.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            chapter.scriptText = script.isEmpty ? nil : draftChapter.sourceText
 
             for (pi, panel) in draftChapter.panels.enumerated() {
                 let narration = panel.narration?.trimmingCharacters(in: .whitespacesAndNewlines)

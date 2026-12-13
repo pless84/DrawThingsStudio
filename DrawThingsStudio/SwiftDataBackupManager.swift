@@ -516,11 +516,13 @@ struct StoryChapterBackup: Codable {
     let title: String
     let chapterDescription: String?
     let sortOrder: Int
+    let scriptText: String?
     let scenes: [StorySceneBackup]
     let pages: [ComicPageBackup]?
 
     init(from ch: StoryChapter) {
         id = ch.id; title = ch.title; chapterDescription = ch.chapterDescription; sortOrder = ch.sortOrder
+        scriptText = ch.scriptText
         scenes = ch.scenes.sorted { $0.sortOrder < $1.sortOrder }.map { StorySceneBackup(from: $0) }
         pages = ch.pages.sorted { $0.sortOrder < $1.sortOrder }.map { ComicPageBackup(from: $0) }
     }
@@ -528,6 +530,7 @@ struct StoryChapterBackup: Codable {
     func toModel() -> StoryChapter {
         let ch = StoryChapter(title: title, description: chapterDescription, sortOrder: sortOrder)
         ch.id = id
+        ch.scriptText = scriptText
         return ch
     }
 }
