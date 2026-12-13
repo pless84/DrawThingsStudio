@@ -68,9 +68,32 @@ final class StoryImportViewModel: ObservableObject {
     private var pendingCharacterRenames: [UUID: String] = [:]
     private var pendingSettingRenames: [UUID: String] = [:]
     private let llmFactory: @MainActor () -> any LLMProvider
+    /// The project new chapters are added to; nil when the import creates a new project.
+    let target: StoryProject?
+    /// The target project's characters and locations as of the last run: shown to the model as already
+    /// known, so the draft lists only new ones while panels can use both.
+    private(set) var knownCast: StoryImporter.Cast = ([], [])
 
-    init(llmFactory: @escaping @MainActor () -> any LLMProvider = { AppSettings.shared.createLLMClient() }) {
+    init(target: StoryProject? = nil,
+         llmFactory: @escaping @MainActor () -> any LLMProvider = { AppSettings.shared.createLLMClient() }) {
+        self.target = target
         self.llmFactory = llmFactory
+        if let target { artStyle = target.artStyle ?? "" }
+    }
+
+    var isAddingChapters: Bool { target != nil }
+
+    /// The target project's cast as draft entries (for the import prompts).
+    static func cast(of project: StoryProject) -> StoryImporter.Cast {
+        let characters = project.characters.sorted { $0.sortOrder < $1.sortOrder }.map {
+            DraftCharacter(name: $0.name, promptFragment: $0.promptFragment,
+                           physicalDescription: $0.physicalDescription, clothingDefault: $0.clothingDefault)
+        }
+        let settings = project.settings.sorted { $0.sortOrder < $1.sortOrder }.map {
+            DraftSetting(name: $0.name, promptFragment: $0.promptFragment,
+                         timeOfDay: $0.timeOfDay, lighting: $0.lighting)
+        }
+        return (characters, settings)
     }
 
     var canRun: Bool {
@@ -96,12 +119,16 @@ final class StoryImportViewModel: ObservableObject {
         let story = storyText
         let lore = lorebookText.trimmingCharacters(in: .whitespacesAndNewlines)
         let style = artStyle
+        let known = target.map(Self.cast(of:)) ?? ([], [])
+        knownCast = known
+        let firstChapterNumber = (target?.chapters.count ?? 0) + 1
         phase = .running(done: 0, total: 1)
         let token = UUID()
         runToken = token
         task = Task { [weak self] in
             do {
-                let result = try await importer.importStory(story, lorebook: lore.isEmpty ? nil : lore, artStyle: style) { done, total in
+                let result = try await importer.importStory(story, lorebook: lore.isEmpty ? nil : lore, artStyle: style,
+                                                            known: known, firstChapterNumber: firstChapterNumber) { done, total in
                     guard self?.isCurrent(token) == true else { return }
                     self?.phase = .running(done: done, total: total)
                 }
@@ -125,6 +152,7 @@ final class StoryImportViewModel: ObservableObject {
         guard task == nil, let current = draft, let chapter = current.chapters.first(where: { $0.id == id }) else { return }
         let importer = StoryImporter(llm: llmFactory())
         let style = artStyle
+        let known = knownCast
         rerunningChapterID = id
         rerunError = nil
         let token = UUID()
@@ -132,7 +160,8 @@ final class StoryImportViewModel: ObservableObject {
         task = Task { [weak self] in
             do {
                 let fresh = try await importer.breakdown(chapterTitle: chapter.title, text: chapter.sourceText,
-                                                         characters: current.characters, settings: current.settings,
+                                                         characters: known.characters + current.characters,
+                                                         settings: known.settings + current.settings,
                                                          artStyle: style)
                 guard let self, self.isCurrent(token) else { return }
                 if var d = self.draft, let idx = d.chapters.firstIndex(where: { $0.id == id }) {
@@ -341,6 +370,16 @@ final class StoryImportViewModel: ObservableObject {
 
     // MARK: Create
 
+    /// Adds the reviewed chapters (and new characters/locations) to `target`.
+    @discardableResult
+    func addChapters(in context: ModelContext) -> StoryProject? {
+        commitPendingRenames()
+        guard let d = draft, let project = target else { return nil }
+        d.appendChapters(to: project, in: context)
+        try? context.save()
+        return project
+    }
+
     /// Builds the project in `context`. Defaults come from a preset (applied after creation) or an existing project.
     /// Mapping a `ModelConfig` onto a transient `StoryProject` is awkward (it is a SwiftData model), so for a
     /// preset the project is created with `defaults: nil` and the preset's model/sampler/steps/guidance/shift/size
@@ -371,14 +410,21 @@ final class StoryImportViewModel: ObservableObject {
 // MARK: - Sheet
 
 struct StoryImportSheet: View {
-    @StateObject private var vm = StoryImportViewModel()
+    @StateObject private var vm: StoryImportViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ModelConfig.name) private var modelConfigs: [ModelConfig]
     @Query(sort: \StoryProject.modifiedAt, order: .reverse) private var projects: [StoryProject]
 
-    /// Called after the project is created (caller opens it in Story Studio).
+    /// Called after the project is created, or after chapters were added to `target`
+    /// (caller opens it in Story Studio).
     let onCreated: (StoryProject) -> Void
+
+    /// `target`: add the story's chapters to this project instead of creating a new one.
+    init(target: StoryProject? = nil, onCreated: @escaping (StoryProject) -> Void) {
+        _vm = StateObject(wrappedValue: StoryImportViewModel(target: target))
+        self.onCreated = onCreated
+    }
 
     /// "" = app defaults, "preset:<uuid>", "project:<uuid>"
     @State private var defaultsChoice = ""
@@ -387,8 +433,16 @@ struct StoryImportSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("New Comic from Story")
+            Text(vm.isAddingChapters ? "Add Chapters from Story" : "New Comic from Story")
                 .font(.title2).fontWeight(.semibold)
+            if let target = vm.target {
+                Text("Adds the story's chapters after the \(target.chapters.count) chapter\(target.chapters.count == 1 ? "" : "s") "
+                     + "of \(target.name). Its characters and locations are reused; only new ones are added.")
+                    .font(.callout).foregroundColor(.neuTextSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .accessibilityIdentifier("storyImport.addChaptersInfo")
+            }
 
             switch vm.phase {
             case .input, .failed:
@@ -443,6 +497,7 @@ struct StoryImportSheet: View {
                     .cornerRadius(6)
                     .accessibilityIdentifier("storyImport.lorebookText")
             }
+            if !vm.isAddingChapters {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Project Name").font(.headline)
@@ -455,6 +510,7 @@ struct StoryImportSheet: View {
                     ArtStyleField(text: $vm.artStyle, placeholder: "Art style",
                                   accessibilityID: "storyImport.artStyle")
                 }
+            }
             }
             if let message = vm.fileError {
                 Text(message)
@@ -535,7 +591,7 @@ struct StoryImportSheet: View {
                     charactersSection
                     settingsSection
                     chaptersSection
-                    defaultsSection
+                    if !vm.isAddingChapters { defaultsSection }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -572,7 +628,7 @@ struct StoryImportSheet: View {
                 if vm.rerunningChapterID != nil {
                     Button("Stop Re-run") { vm.cancel() }
                 }
-                Button("Create Project") { createProject() }
+                Button(vm.isAddingChapters ? "Add Chapters" : "Create Project") { createProject() }
                     .buttonStyle(NeumorphicButtonStyle(isProminent: true))
                     .disabled(vm.isBusy)
                     .accessibilityIdentifier("storyImport.create")
@@ -582,7 +638,15 @@ struct StoryImportSheet: View {
 
     private var charactersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            NeuSectionHeader("Characters (\(draftBinding.wrappedValue.characters.count))", icon: "person.2")
+            NeuSectionHeader("\(vm.isAddingChapters ? "New Characters" : "Characters") (\(draftBinding.wrappedValue.characters.count))",
+                             icon: "person.2")
+            if vm.isAddingChapters, !vm.knownCast.characters.isEmpty {
+                Text("Already in the project: \(vm.knownCast.characters.map(\.name).joined(separator: ", ")). "
+                     + "Rename a new character to one of these names to use the existing one.")
+                    .font(.caption).foregroundColor(.neuTextSecondary)
+                    .lineLimit(4)
+                    .accessibilityIdentifier("storyImport.knownCharacters")
+            }
             let failedParts = draftBinding.wrappedValue.failedCastParts
             if failedParts > 0 {
                 Label("\(failedParts) part\(failedParts == 1 ? "" : "s") of the story could not be scanned for "
@@ -623,7 +687,8 @@ struct StoryImportSheet: View {
 
     private var settingsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            NeuSectionHeader("Settings (\(draftBinding.wrappedValue.settings.count))", icon: "map")
+            NeuSectionHeader("\(vm.isAddingChapters ? "New Settings" : "Settings") (\(draftBinding.wrappedValue.settings.count))",
+                             icon: "map")
             ForEach(draftBinding.settings) { $setting in
                 HStack(alignment: .top, spacing: 8) {
                     CommitTextField(title: "Name", value: setting.name,
@@ -735,6 +800,13 @@ struct StoryImportSheet: View {
     private func createProject() {
         // End editing so a focused name field commits; `create` also applies any staged rename.
         NSApp.keyWindow?.makeFirstResponder(nil)
+        if vm.isAddingChapters {
+            if let project = vm.addChapters(in: modelContext) {
+                dismiss()
+                onCreated(project)
+            }
+            return
+        }
         let preset = modelConfigs.first { defaultsChoice == "preset:\($0.id.uuidString)" }
         let source = projects.first { defaultsChoice == "project:\($0.id.uuidString)" }
         if let project = vm.create(in: modelContext, preset: preset, defaultsProject: source) {

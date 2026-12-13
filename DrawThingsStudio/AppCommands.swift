@@ -302,6 +302,9 @@ struct FileCommands: Commands {
             .keyboardShortcut(Shortcut.newChapter.keyboardShortcut)
             .disabled(section != .storyStudio || story?.selectedProject == nil)
 
+            Button("Add Chapters from Story…") { story?.showingChapterImport = true }
+                .disabled(section != .storyStudio || story?.selectedProject == nil)
+
             Divider()
 
             Button("Open Workflow...") {
