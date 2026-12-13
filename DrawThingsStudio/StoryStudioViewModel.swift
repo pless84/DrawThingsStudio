@@ -72,22 +72,24 @@ final class StoryStudioViewModel: ObservableObject {
 
     // MARK: - Character Reference Generation State
 
-    /// A message about one character's reference image, shown only in that character's editor.
+    /// A message about one character's or setting's reference image, shown only in its editor.
     struct ReferenceNote: Equatable {
-        let characterID: UUID
+        /// ID of the character or setting.
+        let subjectID: UUID
         let message: String
     }
 
-    /// The character whose reference image is being generated (nil = none).
-    @Published var referenceCharacterID: UUID?
-    /// Name of that character, for "wait for ..." hints in other editors.
-    @Published var referenceCharacterName: String?
+    /// The character or setting whose reference image is being generated (nil = none).
+    /// One reference image generates at a time, whichever kind.
+    @Published var referenceSubjectID: UUID?
+    /// Name of that character or setting, for "wait for ..." hints in other editors.
+    @Published var referenceSubjectName: String?
     @Published var referenceProgressFraction: Double = 0
-    /// Error from the last reference image generation, kept until that character's next run.
+    /// Error from the last reference image generation, kept until that subject's next run.
     @Published var referenceError: ReferenceNote?
-    /// Model-check warning from the last reference image generation, for that character's editor.
+    /// Model-check warning from the last reference image generation, for that subject's editor.
     @Published var referenceWarning: ReferenceNote?
-    var isGeneratingReference: Bool { referenceCharacterID != nil }
+    var isGeneratingReference: Bool { referenceSubjectID != nil }
 
     // MARK: - Assembled Prompt Preview
 
@@ -169,7 +171,8 @@ final class StoryStudioViewModel: ObservableObject {
         if isGenerating && generationProjectID == project.id {
             cancelGeneration()
         }
-        if let id = referenceCharacterID, project.characters.contains(where: { $0.id == id }) {
+        if let id = referenceSubjectID,
+           project.characters.contains(where: { $0.id == id }) || project.settings.contains(where: { $0.id == id }) {
             cancelReferenceGeneration()
         }
         let files = imageFilesToDelete(for: project, in: context)
@@ -603,7 +606,7 @@ final class StoryStudioViewModel: ObservableObject {
 
         guard !isGenerating else { return }
         guard !isGeneratingReference else {
-            statusMessage = "Wait for the character reference image to finish"
+            statusMessage = "Wait for the reference image to finish"
             return
         }
 
@@ -825,7 +828,7 @@ final class StoryStudioViewModel: ObservableObject {
     private func runBatch(scenes: [StoryScene], project: StoryProject) {
         guard !isGenerating else { return }
         guard !isGeneratingReference else {
-            statusMessage = "Wait for the character reference image to finish"
+            statusMessage = "Wait for the reference image to finish"
             return
         }
         guard !project.baseModelName.isEmpty else {
@@ -890,14 +893,66 @@ final class StoryStudioViewModel: ObservableObject {
     /// Not started while scenes or another reference image are generating.
     /// `styleProject` gives a Character Studio character (no project) the art style and model.
     func generateReferenceImage(for character: StoryCharacter, styleProject: StoryProject? = nil) {
+        let project = character.project ?? styleProject ?? selectedProject
+        let missingProject = character.isInLibrary
+            ? "Choose a story whose style to use for the reference"
+            : "The character has no project"
+        runReference(
+            subjectID: character.id, name: character.name, project: project, missingProject: missingProject,
+            request: { (CharacterReference.prompt(for: character, project: $0), CharacterReference.config(for: character, project: $0)) },
+            isLive: { character.modelContext != nil && !character.isDeleted },
+            store: { data in
+                character.primaryReferenceImageData = data
+                // A Character Studio character only borrows the style; that story is unchanged.
+                character.project?.modifiedAt = Date()
+            },
+            reportElsewhere: { [weak self] message in
+                guard let self, !self.isEditing(character) else { return }
+                self.errorMessage = "Reference image for \(character.name) failed: \(message)"
+            }
+        )
+    }
+
+    // MARK: - Setting reference image
+
+    /// Generates a reference image for `setting` (see `SettingReference`): the empty location in
+    /// the project's art style, stored as the setting's reference image, which scenes set there
+    /// send to Draw Things as a moodboard image. Errors go to `referenceError` for the Setting
+    /// editor, and also to `errorMessage` when no Setting editor shows this setting.
+    func generateReferenceImage(for setting: StorySetting) {
+        runReference(
+            subjectID: setting.id, name: setting.name, project: setting.project ?? selectedProject,
+            missingProject: "The setting has no project",
+            request: { (SettingReference.prompt(for: setting, project: $0), SettingReference.config(for: setting, project: $0)) },
+            isLive: { setting.modelContext != nil && !setting.isDeleted },
+            store: { data in
+                setting.referenceImageData = data
+                setting.project?.modifiedAt = Date()
+            },
+            reportElsewhere: { [weak self] message in
+                guard let self, !(self.showingSettingEditor && self.editingSetting?.id == setting.id) else { return }
+                self.errorMessage = "Reference image for \(setting.name) failed: \(message)"
+            }
+        )
+    }
+
+    /// Runs one reference image generation for a character or setting (`subjectID`).
+    /// Not started while scenes or another reference image are generating.
+    private func runReference(
+        subjectID: UUID,
+        name: String,
+        project: StoryProject?,
+        missingProject: String,
+        request: (StoryProject) -> (prompt: String, config: DrawThingsGenerationConfig),
+        isLive: @escaping () -> Bool,
+        store: @escaping (Data) -> Void,
+        reportElsewhere: @escaping (String) -> Void
+    ) {
         guard !isGenerating, !isGeneratingReference else { return }
-        let characterID = character.id
-        let note = { (message: String) in ReferenceNote(characterID: characterID, message: message) }
+        let note = { (message: String) in ReferenceNote(subjectID: subjectID, message: message) }
         referenceWarning = nil
-        guard let project = character.project ?? styleProject ?? selectedProject else {
-            referenceError = note(character.isInLibrary
-                ? "Choose a story whose style to use for the reference"
-                : "The character has no project")
+        guard let project else {
+            referenceError = note(missingProject)
             return
         }
         guard !project.baseModelName.isEmpty else {
@@ -912,12 +967,11 @@ final class StoryStudioViewModel: ObservableObject {
 
         referenceError = nil
         referenceProgressFraction = 0
-        referenceCharacterID = characterID
-        referenceCharacterName = character.name
+        referenceSubjectID = subjectID
+        referenceSubjectName = name
         let runID = UUID()
         referenceRunID = runID
-        let prompt = CharacterReference.prompt(for: character, project: project)
-        let config = CharacterReference.config(for: character, project: project)
+        let (prompt, config) = request(project)
 
         referenceTask = Task {
             let isCurrent = { [weak self] in self?.referenceRunID == runID && !Task.isCancelled }
@@ -936,26 +990,22 @@ final class StoryStudioViewModel: ObservableObject {
                 )
                 try Task.checkCancellation()
                 guard isCurrent() else { return }
-                guard character.modelContext != nil, !character.isDeleted else {
-                    logger.info("Character was deleted during reference generation; result discarded")
+                guard isLive() else {
+                    logger.info("\(name) was deleted during reference generation; result discarded")
                     finishReference()
                     return
                 }
                 guard let image = images.first, let data = Self.pngData(image) else {
                     throw DrawThingsError.invalidResponse
                 }
-                character.primaryReferenceImageData = data
-                // A Character Studio character only borrows the style; that story is unchanged.
-                character.project?.modifiedAt = Date()
+                store(data)
             } catch is CancellationError {
                 // cancelReferenceGeneration() already reset the state.
                 return
             } catch {
                 guard isCurrent() else { return }
                 referenceError = note(error.localizedDescription)
-                if !isEditing(character) {
-                    errorMessage = "Reference image for \(character.name) failed: \(error.localizedDescription)"
-                }
+                reportElsewhere(error.localizedDescription)
             }
             guard isCurrent() else { return }
             finishReference()
@@ -971,8 +1021,8 @@ final class StoryStudioViewModel: ObservableObject {
 
     private func finishReference() {
         referenceTask = nil
-        referenceCharacterID = nil
-        referenceCharacterName = nil
+        referenceSubjectID = nil
+        referenceSubjectName = nil
         referenceProgressFraction = 0
     }
 
