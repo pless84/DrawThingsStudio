@@ -295,7 +295,7 @@ struct CharacterStudioView: View {
     }
 
     private func delete(_ character: StoryCharacter) {
-        if viewModel.referenceCharacterID == character.id { viewModel.cancelReferenceGeneration() }
+        if viewModel.referenceSubjectID == character.id { viewModel.cancelReferenceGeneration() }
         if selectedID == character.id { selectedID = nil }
         CharacterLibrary.delete(character, in: modelContext)
     }

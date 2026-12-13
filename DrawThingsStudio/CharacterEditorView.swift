@@ -270,7 +270,7 @@ struct CharacterEditorView: View {
     }
 
     private var isGeneratingThisReference: Bool {
-        viewModel.referenceCharacterID == character.id
+        viewModel.referenceSubjectID == character.id
     }
 
     @ViewBuilder
@@ -301,7 +301,7 @@ struct CharacterEditorView: View {
                     .frame(width: 130)
             }
         }
-        if let warning = viewModel.referenceWarning, warning.characterID == character.id {
+        if let warning = viewModel.referenceWarning, warning.subjectID == character.id {
             Text(warning.message)
                 .font(.caption2)
                 .foregroundColor(.orange)
@@ -309,7 +309,7 @@ struct CharacterEditorView: View {
                 .frame(width: 130)
                 .accessibilityIdentifier("characterEditor_generateRefWarning")
         }
-        if let error = viewModel.referenceError, error.characterID == character.id, !isGeneratingThisReference {
+        if let error = viewModel.referenceError, error.subjectID == character.id, !isGeneratingThisReference {
             Text(error.message)
                 .font(.caption2)
                 .foregroundColor(.red)
@@ -331,7 +331,7 @@ struct CharacterEditorView: View {
     private var generateDisabledReason: String? {
         if viewModel.isGenerating { return "Wait for scene generation to finish" }
         if viewModel.isGeneratingReference {
-            return "Wait for the reference image of \(viewModel.referenceCharacterName ?? "another character") to finish"
+            return "Wait for the reference image of \(viewModel.referenceSubjectName ?? "another character") to finish"
         }
         // Character Studio passes the chosen story, or none when there are no stories.
         if character.project == nil && styleProject == nil {

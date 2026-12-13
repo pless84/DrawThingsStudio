@@ -1208,6 +1208,7 @@ struct SettingEditorSheet: View {
                                     setting.referenceImageData = nil
                                 }
                                 .buttonStyle(NeumorphicPlainButtonStyle())
+                                .disabled(isGeneratingThisReference)
                             }
                         }
                     } else {
@@ -1216,6 +1217,11 @@ struct SettingEditorSheet: View {
                         }
                         .buttonStyle(NeumorphicPlainButtonStyle())
                     }
+
+                    generateReferenceControls
+                    Text("Scenes set here send this image to Draw Things as a moodboard reference")
+                        .font(.caption)
+                        .foregroundColor(.neuTextSecondary)
                 }
             }
 
@@ -1227,6 +1233,61 @@ struct SettingEditorSheet: View {
         }
         .padding(24)
         .frame(width: 520)
+    }
+
+    private var isGeneratingThisReference: Bool {
+        viewModel.referenceSubjectID == setting.id
+    }
+
+    @ViewBuilder
+    private var generateReferenceControls: some View {
+        HStack(spacing: 8) {
+            if isGeneratingThisReference {
+                ProgressView(value: viewModel.referenceProgressFraction)
+                    .frame(width: 120)
+                Button("Cancel") { viewModel.cancelReferenceGeneration() }
+                    .buttonStyle(NeumorphicPlainButtonStyle())
+                    .accessibilityIdentifier("settingEditor_cancelGenerateRef")
+            } else {
+                Button { viewModel.generateReferenceImage(for: setting) } label: {
+                    Label(setting.referenceImageData == nil ? "Generate" : "Regenerate", systemImage: "wand.and.stars")
+                }
+                .buttonStyle(NeumorphicPlainButtonStyle())
+                .disabled(generateDisabledReason != nil)
+                .help(generateDisabledReason
+                      ?? "Generate an empty view of this location in the project's art style with Draw Things")
+                .accessibilityIdentifier("settingEditor_generateRef")
+                if let reason = generateDisabledReason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundColor(.neuTextSecondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+        if let warning = viewModel.referenceWarning, warning.subjectID == setting.id {
+            Text(warning.message)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settingEditor_generateRefWarning")
+        }
+        if let error = viewModel.referenceError, error.subjectID == setting.id, !isGeneratingThisReference {
+            Text(error.message)
+                .font(.caption)
+                .foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settingEditor_generateRefError")
+        }
+    }
+
+    /// Why Generate is unavailable right now (nil = available).
+    private var generateDisabledReason: String? {
+        if viewModel.isGenerating { return "Wait for scene generation to finish" }
+        if viewModel.isGeneratingReference {
+            return "Wait for the reference image of \(viewModel.referenceSubjectName ?? "another subject") to finish"
+        }
+        return nil
     }
 }
 
