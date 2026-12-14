@@ -151,7 +151,7 @@ class StoryCharacter {
         species: String? = nil,
         loraFilename: String? = nil,
         loraWeight: Double? = nil,
-        moodboardWeight: Double? = 0.8,
+        moodboardWeight: Double? = nil,
         preferredSeed: Int? = nil,
         sortOrder: Int = 0
     ) {
