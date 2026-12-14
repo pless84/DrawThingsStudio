@@ -337,6 +337,8 @@ class StoryScene {
     var seedOverride: Int?
     var strengthOverride: Float?
     var sourceImagePath: String?
+    /// Image whose layout and poses the panel starts from (sent as the img2img canvas); nil = none
+    var poseReferenceImageData: Data? = nil
 
     // Output
     var generatedImageData: Data?

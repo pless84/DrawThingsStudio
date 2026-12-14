@@ -743,8 +743,19 @@ final class StoryStudioViewModel: ObservableObject {
         config.batchCount = 1
         config.batchSize = 1
 
+        // A pose reference is the starting canvas, at the panel's size.
+        let poseCanvas = assembled.sourceImage.flatMap {
+            PoseReference.canvas(from: $0, width: config.width, height: config.height)
+        }
+        if assembled.sourceImage != nil, poseCanvas == nil {
+            logger.warning("Pose reference could not be read; generating without it")
+            config.strength = 1.0
+        }
+
         let images = try await client.generateImage(
             prompt: finalPrompt,
+            sourceImage: poseCanvas,
+            mask: nil,
             config: config,
             onProgress: { [weak self] progress in
                 guard isCurrent() else { return }
@@ -1206,6 +1217,39 @@ final class StoryStudioViewModel: ObservableObject {
                     let data = try Data(contentsOf: url)
                     character.primaryReferenceImageData = data
                     self.selectedProject?.modifiedAt = Date()
+                } catch {
+                    self.errorMessage = "Could not load image: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    func importPoseReference(for scene: StoryScene) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowsMultipleSelection = false
+        panel.message = "Select an image with the layout and poses for \(scene.title)"
+
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { [weak self] in
+                guard let self else { return }
+                let maxBytes = 10 * 1024 * 1024  // 10 MB
+                do {
+                    let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                    let fileSize = (attrs[.size] as? Int) ?? 0
+                    guard fileSize <= maxBytes else {
+                        self.errorMessage = "Image is too large to use as a pose reference (max 10 MB)"
+                        return
+                    }
+                    let data = try Data(contentsOf: url)
+                    guard NSImage(data: data) != nil else {
+                        self.errorMessage = "Could not read \(url.lastPathComponent) as an image"
+                        return
+                    }
+                    scene.poseReferenceImageData = data
+                    self.selectedProject?.modifiedAt = Date()
+                    self.updateAssembledPrompt()
                 } catch {
                     self.errorMessage = "Could not load image: \(error.localizedDescription)"
                 }

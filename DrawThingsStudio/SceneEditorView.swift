@@ -47,6 +47,11 @@ struct SceneEditorView: View {
 
                     Divider()
 
+                    // Pose reference
+                    poseReferenceSection
+
+                    Divider()
+
                     // Prompt controls
                     promptControlSection
 
@@ -448,6 +453,45 @@ struct SceneEditorView: View {
         }
     }
 
+    // MARK: - Pose Reference Section
+
+    private var poseReferenceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NeuSectionHeader("Pose Reference", icon: "figure.2")
+
+            if let data = scene.poseReferenceImageData, let image = NSImage(data: data) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 160, maxHeight: 120)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel("Pose reference image")
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button("Replace") { viewModel.importPoseReference(for: scene) }
+                            .buttonStyle(NeumorphicPlainButtonStyle())
+                            .accessibilityIdentifier("sceneEditor_replacePose")
+                        Button("Remove") { scene.poseReferenceImageData = nil }
+                            .buttonStyle(NeumorphicPlainButtonStyle())
+                            .accessibilityIdentifier("sceneEditor_removePose")
+                    }
+                }
+            } else {
+                Button(action: { viewModel.importPoseReference(for: scene) }) {
+                    Label("Import Pose Image", systemImage: "photo.on.rectangle")
+                }
+                .buttonStyle(NeumorphicPlainButtonStyle())
+                .accessibilityIdentifier("sceneEditor_importPose")
+            }
+
+            Text("The panel starts from this image, keeping its layout and poses: a photo, a 3D render or a rough sketch. Strength under Generation Overrides sets how much is redrawn (default \(String(format: "%.2f", PromptAssembler.poseReferenceStrength)); lower keeps more of the image, but few-step models keep it almost unchanged below about 0.9)")
+                .font(.caption)
+                .foregroundColor(.neuTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: - Prompt Control Section
 
     private var promptControlSection: some View {
@@ -584,7 +628,7 @@ struct SceneEditorView: View {
                     Text("Strength")
                         .font(.caption)
                         .foregroundColor(.neuTextSecondary)
-                    TextField("1.0", text: Binding(
+                    TextField(scene.poseReferenceImageData == nil ? "1.0" : String(format: "%.2f", PromptAssembler.poseReferenceStrength), text: Binding(
                         get: {
                             if let s = scene.strengthOverride { return String(format: "%.2f", s) }
                             return ""

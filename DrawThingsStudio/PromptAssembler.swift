@@ -51,9 +51,10 @@ struct AssembledPrompt {
             loras: loras.map { DrawThingsGenerationConfig.LoRAConfig(file: $0.file, weight: $0.weight) }
         )
 
-        // If source image exists, keep strength; otherwise full txt2img
+        // A pose reference is the starting canvas: unless the scene sets a strength, keep
+        // enough of it for layout and poses; otherwise full txt2img
         if sourceImage != nil, scene.strengthOverride == nil {
-            config.strength = 0.7
+            config.strength = PromptAssembler.poseReferenceStrength
         }
 
         // Apply refiner from project defaults
@@ -98,7 +99,7 @@ struct PromptAssembler {
                 moodboardImages: moodboard.map(\.image),
                 moodboardWeights: moodboard.map(\.weight),
                 loras: collectLoRAs(scene: scene, characterMap: characterMap),
-                sourceImage: nil
+                sourceImage: scene.poseReferenceImageData
             )
         }
 
@@ -195,9 +196,16 @@ struct PromptAssembler {
             moodboardImages: moodboard.map(\.image),
             moodboardWeights: moodboard.map(\.weight),
             loras: collectLoRAs(scene: scene, characterMap: characterMap),
-            sourceImage: nil
+            sourceImage: scene.poseReferenceImageData
         )
     }
+
+    // MARK: - Pose Reference
+
+    /// Strength used with a pose reference when the scene sets none: how much of the image is redrawn.
+    /// Measured with flat colour sketches on flux_2_klein at 4 steps: 0.9 and below returned the
+    /// sketch almost unchanged, 0.98 lost the pose; 0.95 kept the pose and painted the figures.
+    static let poseReferenceStrength = 0.95
 
     // MARK: - Solo Tag
 
