@@ -429,17 +429,17 @@ struct CharacterEditorView: View {
                     HStack {
                         Slider(
                             value: Binding(
-                                get: { character.moodboardWeight ?? 0.8 },
+                                get: { character.moodboardWeight ?? PromptAssembler.defaultCharacterMoodboardWeight },
                                 set: { character.moodboardWeight = $0 }
                             ),
                             in: 0...1,
                             step: 0.05
                         )
-                        Text(String(format: "%.2f", character.moodboardWeight ?? 0.8))
+                        Text(String(format: "%.2f", character.moodboardWeight ?? PromptAssembler.defaultCharacterMoodboardWeight))
                             .font(.system(.caption, design: .monospaced))
                             .frame(width: 36)
                     }
-                    Text("IP-Adapter influence strength for reference image")
+                    Text("How strongly the reference image guides the look. Not sent when the character has a LoRA")
                         .font(.caption)
                         .foregroundColor(.neuTextSecondary)
                 }

@@ -88,14 +88,15 @@ struct PromptAssembler {
     ) -> AssembledPrompt {
         // Build once — used in both the override fast-path and the full assembly below
         let characterMap = Dictionary(uniqueKeysWithValues: characters.map { ($0.id, $0) })
+        let moodboard = collectMoodboard(scene: scene, characterMap: characterMap, settings: settings)
 
         // If there's a full prompt override, use it directly
         if let override = scene.promptOverride, !override.isEmpty {
             return AssembledPrompt(
                 positivePrompt: override,
                 negativePrompt: scene.negativePromptOverride ?? project.baseNegativePrompt ?? "",
-                moodboardImages: collectMoodboardImages(scene: scene, characterMap: characterMap, settings: settings),
-                moodboardWeights: collectMoodboardWeights(scene: scene, characterMap: characterMap, settings: settings),
+                moodboardImages: moodboard.map(\.image),
+                moodboardWeights: moodboard.map(\.weight),
                 loras: collectLoRAs(scene: scene, characterMap: characterMap),
                 sourceImage: nil
             )
@@ -109,17 +110,9 @@ struct PromptAssembler {
             fragments.append(artStyle)
         }
 
-        // 2. Setting
-        if let settingId = scene.settingId,
-           let setting = settings.first(where: { $0.id == settingId }) {
-            var settingParts: [String] = [setting.promptFragment]
-            if let time = setting.timeOfDay, !time.isEmpty { settingParts.append(time) }
-            if let weather = setting.weather, !weather.isEmpty { settingParts.append(weather) }
-            if let lighting = setting.lighting, !lighting.isEmpty { settingParts.append(lighting) }
-            fragments.append(settingParts.joined(separator: ", "))
-        }
-
-        // 3. Character fragments
+        // 2. Character fragments, one per character with its expression bound to it.
+        // The cast comes before the action: an action that mentions body parts ("two
+        // large hands") before anyone is described makes the model draw extra people.
         for presence in scene.characterPresences {
             let charFragment = buildCharacterFragment(
                 presence: presence,
@@ -130,17 +123,25 @@ struct PromptAssembler {
             }
         }
 
-        // 4. Scene description
+        // 3. What happens, before the place
         if !scene.sceneDescription.isEmpty {
             fragments.append(scene.sceneDescription)
         }
-
-        // 5. Action
         if let action = scene.actionDescription, !action.isEmpty {
             fragments.append(action)
         }
 
-        // 6. Camera/composition/mood
+        // 4. Setting
+        if let settingId = scene.settingId,
+           let setting = settings.first(where: { $0.id == settingId }) {
+            var settingParts: [String] = [setting.promptFragment]
+            if let time = setting.timeOfDay, !time.isEmpty { settingParts.append(time) }
+            if let weather = setting.weather, !weather.isEmpty { settingParts.append(weather) }
+            if let lighting = setting.lighting, !lighting.isEmpty { settingParts.append(lighting) }
+            fragments.append(settingParts.joined(separator: ", "))
+        }
+
+        // 5. Camera/composition/mood
         var cinematicParts: [String] = []
         if let camera = scene.cameraAngle, !camera.isEmpty { cinematicParts.append(camera) }
         if let comp = scene.composition, !comp.isEmpty { cinematicParts.append(comp) }
@@ -149,7 +150,7 @@ struct PromptAssembler {
             fragments.append(cinematicParts.joined(separator: ", "))
         }
 
-        // 7. Scene suffix
+        // 6. Scene suffix
         if let suffix = scene.promptSuffix, !suffix.isEmpty {
             fragments.append(suffix)
         }
@@ -191,8 +192,8 @@ struct PromptAssembler {
         return AssembledPrompt(
             positivePrompt: positivePrompt,
             negativePrompt: negativePrompt,
-            moodboardImages: collectMoodboardImages(scene: scene, characterMap: characterMap, settings: settings),
-            moodboardWeights: collectMoodboardWeights(scene: scene, characterMap: characterMap, settings: settings),
+            moodboardImages: moodboard.map(\.image),
+            moodboardWeights: moodboard.map(\.weight),
             loras: collectLoRAs(scene: scene, characterMap: characterMap),
             sourceImage: nil
         )
@@ -240,27 +241,27 @@ struct PromptAssembler {
             }
 
             // Appearance-specific overrides
-            if let clothing = appearance.clothingOverride, !clothing.isEmpty {
-                parts.append(clothing)
+            if let clothing = appearance.clothingOverride {
+                appendUnlessRepeated(clothing, to: &parts)
             }
-            if let physical = appearance.physicalChanges, !physical.isEmpty {
-                parts.append(physical)
+            if let physical = appearance.physicalChanges {
+                appendUnlessRepeated(physical, to: &parts)
             }
 
             // Expression: scene override > appearance override
             if let expr = presence.expressionOverride, !expr.isEmpty {
-                parts.append(expr)
+                parts.append(expressionPhrase(expr))
             } else if let expr = appearance.expressionOverride, !expr.isEmpty {
-                parts.append(expr)
+                parts.append(expressionPhrase(expr))
             }
         } else {
             // Default appearance
             parts.append(character.promptFragment)
-            if let clothing = character.clothingDefault, !clothing.isEmpty {
-                parts.append(clothing)
+            if let clothing = character.clothingDefault {
+                appendUnlessRepeated(clothing, to: &parts)
             }
             if let expr = presence.expressionOverride, !expr.isEmpty {
-                parts.append(expr)
+                parts.append(expressionPhrase(expr))
             }
         }
 
@@ -277,72 +278,95 @@ struct PromptAssembler {
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    /// "surprised" → "with a surprised expression", so the model ties it to the character
+    /// before it rather than reading it as the scene's mood. Phrases that already say
+    /// "expression", or start with "with", are kept as written.
+    static func expressionPhrase(_ expression: String) -> String {
+        let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("with ") { return trimmed }
+        if lower.contains("expression") { return "with \(trimmed)" }
+        let article = lower.first.map { "aeiou".contains($0) } == true ? "an" : "a"
+        return "with \(article) \(lower) expression"
+    }
+
+    /// Appends the comma-separated items of `text` that the fragment doesn't already
+    /// contain (imports often repeat the outfit in both the description and the clothing field).
+    private static func appendUnlessRepeated(_ text: String, to parts: inout [String]) {
+        let existing = parts.map(normalizeForComparison)
+        let newItems = text.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { item in
+                let normalized = normalizeForComparison(item)
+                return !normalized.isEmpty && !existing.contains { $0.contains(normalized) }
+            }
+        if !newItems.isEmpty { parts.append(newItems.joined(separator: ", ")) }
+    }
+
+    private static func normalizeForComparison(_ text: String) -> String {
+        text.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .joined(separator: " ")
+    }
+
     // MARK: - Moodboard Collection
 
-    /// Collect reference images for moodboard/IP-adapter
-    private static func collectMoodboardImages(
+    /// Weight for a character reference when the character has none set.
+    static let defaultCharacterMoodboardWeight = 0.5
+    /// Weight for a setting reference.
+    static let settingMoodboardWeight = 0.5
+
+    /// Reference images for the moodboard, with their weights.
+    ///
+    /// A character with a LoRA sends no reference: the LoRA already carries the look, and
+    /// a reference sheet (the same person drawn several times) on top of it makes the
+    /// model duplicate the character or add limbs.
+    static func collectMoodboard(
         scene: StoryScene,
         characterMap: [UUID: StoryCharacter],
         settings: [StorySetting]
-    ) -> [Data] {
-        var images: [Data] = []
+    ) -> [(image: Data, weight: Double)] {
+        var refs: [(image: Data, weight: Double)] = []
 
         for presence in scene.characterPresences {
             guard let character = characterMap[presence.characterId] else { continue }
+            if effectiveLoRA(presence: presence, character: character) != nil { continue }
 
+            let appearance = presence.appearanceId.flatMap { aid in
+                character.appearances.first(where: { $0.id == aid })
+            }
             // Appearance-specific reference takes priority
-            if let appearanceId = presence.appearanceId,
-               let appearance = character.appearances.first(where: { $0.id == appearanceId }),
-               let refData = appearance.referenceImageData {
-                images.append(refData)
-            } else if let refData = character.primaryReferenceImageData {
-                images.append(refData)
+            if let refData = appearance?.referenceImageData ?? character.primaryReferenceImageData {
+                refs.append((refData, character.moodboardWeight ?? defaultCharacterMoodboardWeight))
             }
         }
 
-        // Setting reference
         if let settingId = scene.settingId,
            let setting = settings.first(where: { $0.id == settingId }),
            let refData = setting.referenceImageData {
-            images.append(refData)
+            refs.append((refData, settingMoodboardWeight))
         }
 
-        return images
-    }
-
-    /// Collect moodboard weights corresponding to reference images
-    private static func collectMoodboardWeights(
-        scene: StoryScene,
-        characterMap: [UUID: StoryCharacter],
-        settings: [StorySetting]
-    ) -> [Double] {
-        var weights: [Double] = []
-
-        for presence in scene.characterPresences {
-            guard let character = characterMap[presence.characterId] else { continue }
-
-            let hasAppearanceRef = presence.appearanceId.flatMap { aid in
-                character.appearances.first(where: { $0.id == aid })?.referenceImageData
-            } != nil
-
-            let hasPrimaryRef = character.primaryReferenceImageData != nil
-
-            if hasAppearanceRef || hasPrimaryRef {
-                weights.append(character.moodboardWeight ?? 0.8)
-            }
-        }
-
-        // Setting reference weight (lower than characters)
-        if let settingId = scene.settingId,
-           let setting = settings.first(where: { $0.id == settingId }),
-           setting.referenceImageData != nil {
-            weights.append(0.5)
-        }
-
-        return weights
+        return refs
     }
 
     // MARK: - LoRA Collection
+
+    /// The LoRA a presence uses (appearance override first), with its set weight if any.
+    static func effectiveLoRA(
+        presence: SceneCharacterPresence,
+        character: StoryCharacter
+    ) -> (file: String, weight: Double?)? {
+        if let appearanceId = presence.appearanceId,
+           let appearance = character.appearances.first(where: { $0.id == appearanceId }),
+           let file = appearance.loraFilenameOverride, !file.isEmpty {
+            return (file, appearance.loraWeightOverride)
+        }
+        if let file = character.loraFilename, !file.isEmpty {
+            return (file, character.loraWeight)
+        }
+        return nil
+    }
 
     /// Collect LoRAs from characters in the scene
     private static func collectLoRAs(
@@ -353,22 +377,10 @@ struct PromptAssembler {
         var seenFiles = Set<String>()
 
         for presence in scene.characterPresences {
-            guard let character = characterMap[presence.characterId] else { continue }
-
-            // Appearance-specific LoRA takes priority
-            if let appearanceId = presence.appearanceId,
-               let appearance = character.appearances.first(where: { $0.id == appearanceId }),
-               let loraFile = appearance.loraFilenameOverride, !loraFile.isEmpty {
-                if !seenFiles.contains(loraFile) {
-                    seenFiles.insert(loraFile)
-                    loras.append((file: loraFile, weight: appearance.loraWeightOverride ?? 1.0))
-                }
-            } else if let loraFile = character.loraFilename, !loraFile.isEmpty {
-                if !seenFiles.contains(loraFile) {
-                    seenFiles.insert(loraFile)
-                    loras.append((file: loraFile, weight: character.loraWeight ?? 1.0))
-                }
-            }
+            guard let character = characterMap[presence.characterId],
+                  let lora = effectiveLoRA(presence: presence, character: character),
+                  seenFiles.insert(lora.file).inserted else { continue }
+            loras.append((file: lora.file, weight: lora.weight ?? 1.0))
         }
 
         return loras
