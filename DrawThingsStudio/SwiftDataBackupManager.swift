@@ -563,6 +563,7 @@ struct StorySceneBackup: Codable {
     let characterPresences: [SceneCharacterPresenceBackup]
     let variants: [SceneVariantBackup]
     let dialogueLinesJSON: String?
+    let poseReferenceImageData: Data?
 
     init(from sc: StoryScene) {
         id = sc.id; title = sc.title; sceneDescription = sc.sceneDescription
@@ -580,6 +581,7 @@ struct StorySceneBackup: Codable {
         characterPresences = sc.characterPresences.map { SceneCharacterPresenceBackup(from: $0) }
         variants = sc.variants.sorted { $0.generatedAt < $1.generatedAt }.map { SceneVariantBackup(from: $0) }
         dialogueLinesJSON = sc.dialogueLinesJSON
+        poseReferenceImageData = sc.poseReferenceImageData
     }
 
     func toModel() -> StoryScene {
@@ -595,6 +597,7 @@ struct StorySceneBackup: Codable {
         sc.sourceImagePath = sourceImagePath; sc.generatedImageData = generatedImageData
         sc.isApproved = isApproved; sc.panelSizeHint = panelSizeHint
         sc.dialogueLinesJSON = dialogueLinesJSON
+        sc.poseReferenceImageData = poseReferenceImageData
         return sc
     }
 }
